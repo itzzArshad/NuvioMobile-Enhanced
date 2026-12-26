@@ -1,6 +1,7 @@
 package com.nuvio.app.core.auth
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.network.ServerConfigurationRepository
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.core.storage.LocalAccountDataCleaner
 import io.github.jan.supabase.auth.auth
@@ -55,6 +56,9 @@ object AuthRepository {
                 email = null,
                 isAnonymous = true,
             )
+        } else if (ServerConfigurationRepository.active.value.backendUrl.isBlank()) {
+            // Builds without an official server have nothing to sign in to, so start as a local guest.
+            signInAnonymously()
         }
 
         sessionStatusJob = scope.launch {

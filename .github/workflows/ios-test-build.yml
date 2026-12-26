@@ -12,11 +12,12 @@ on:
           - Release
         default: Release
       runner:
-        description: "GitHub Mac: macos-26 has Xcode 26.6, xcode-27 has Xcode 27.1."
+        description: "GitHub Mac: macos-26-intel has the most memory; xcode-27 has Xcode 27.1."
         required: false
         type: choice
-        default: macos-26
+        default: macos-26-intel
         options:
+          - macos-26-intel
           - macos-26
           - xcode-27
       disable_phases:
@@ -65,6 +66,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
 
       - name: Cache Kotlin Native
         uses: actions/cache@v5
@@ -78,6 +81,7 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
 
       - name: Configure runtime properties
         if: env.RELEASE_PROPERTIES_BASE64 != ''
