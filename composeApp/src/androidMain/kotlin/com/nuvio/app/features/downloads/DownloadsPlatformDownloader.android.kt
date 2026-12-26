@@ -35,6 +35,9 @@ internal actual object DownloadsPlatformDownloader {
     internal fun managedTransfers(): List<AndroidDownloadTransfer> =
         downloadScheduler?.store?.transfers?.value?.values?.toList().orEmpty()
 
+    // WorkManager restarts its own work; the queue limits apply to it as usual.
+    actual fun continuesWithoutApp(item: DownloadItem): Boolean = false
+
     actual fun restoreItem(item: DownloadItem): DownloadItem = downloadScheduler?.restore(item)
         ?: if (item.status == DownloadStatus.Downloading) item.copy(status = DownloadStatus.Paused) else item
 

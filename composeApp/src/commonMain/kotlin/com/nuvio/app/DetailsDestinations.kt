@@ -155,6 +155,7 @@ internal fun DetailsDestination(
                 )
             }
         },
+        onOpenDownloads = rememberOpenDownloads(navController),
         sharedTransitionScope = sharedTransitionScope,
         animatedVisibilityScope = animatedVisibilityScope,
         modifier = Modifier.fillMaxSize(),

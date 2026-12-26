@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="downloads_same_source_for_all">Same source for all</string>
+    <string name="downloads_use_for_all_episodes">Use this release for all episodes</string>
+    <string name="downloads_use_for_all_episodes_hint">Episodes without a matching release keep the source they have.</string>
+    <string name="downloads_ready_summary">%1$d ready</string>
+    <string name="downloads_choose_source">Choose another source</string>
+    <string name="downloads_choose_source_title">Choose a source</string>
+    <string name="downloads_source_unavailable">This source can\'t be downloaded. Try another one.</string>
+    <string name="downloads_no_sources">No downloadable sources were found.</string>
+    <string name="downloads_retry_all">Retry all</string>
+    <plurals name="downloads_preparing">
+        <item quantity="one">Preparing %1$d download…</item>
+        <item quantity="other">Preparing %1$d downloads…</item>
+    </plurals>
+    <string name="downloads_preparing_hint">Keep Nuvio open until this finishes.</string>
+    <string name="downloads_dismiss">Dismiss</string>
+    <string name="downloads_pick_other_below">Tap the download button of another source below, or retry.</string>
+    <string name="downloads_replace_title">Replace this download?</string>
+    <string name="downloads_replace_message">What has been downloaded from the current source will be deleted.</string>
+    <string name="downloads_replace_confirm">Replace</string>
+    <string name="downloads_download_source">Download this source</string>
+</resources>

@@ -60,6 +60,7 @@ import nuvio.composeapp.generated.resources.downloads_open_directory
 import nuvio.composeapp.generated.resources.downloads_open_directory_failed
 import nuvio.composeapp.generated.resources.downloads_pause_all
 import nuvio.composeapp.generated.resources.downloads_resume_all
+import nuvio.composeapp.generated.resources.downloads_retry_all
 import nuvio.composeapp.generated.resources.downloads_section_active
 import nuvio.composeapp.generated.resources.downloads_section_downloaded
 import nuvio.composeapp.generated.resources.downloads_show_downloads
@@ -100,6 +101,8 @@ fun DownloadsScreen(
     var selectedShowId by rememberSaveable(initialShowId) { mutableStateOf(initialShowId) }
     var actionsItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var sourcePickerTarget by remember { mutableStateOf<DownloadSourcePickerTarget?>(null) }
+    val preparations by BatchDownloadQueuer.preparations.collectAsStateWithLifecycle()
     val speeds = rememberDownloadSpeeds(uiState.items)
     val watchStatusOf = remember(watchProgressState, watchedState) {
         { item: DownloadItem -> item.watchStatus(watchProgressState) }
@@ -110,6 +113,7 @@ fun DownloadsScreen(
         }
     }
     val onOpenActions: (DownloadItem) -> Unit = { actionsItemId = it.id }
+    val onChooseSource: (DownloadItem) -> Unit = { sourcePickerTarget = it.sourcePickerTarget() }
 
     val openFolderLabel = stringResource(Res.string.downloads_open_directory)
     val openFolderFailedText = stringResource(Res.string.downloads_open_directory_failed)
@@ -170,6 +174,9 @@ fun DownloadsScreen(
         if (showId == null) {
             downloadsRootContent(
                 items = uiState.items,
+                preparations = preparations,
+                onChoosePreparationSource = { sourcePickerTarget = it.sourcePickerTarget() },
+                onChooseSource = onChooseSource,
                 speeds = speeds,
                 watchStatusOf = watchStatusOf,
                 onPlay = onOpenDownload,
@@ -183,6 +190,7 @@ fun DownloadsScreen(
                 episodes = uiState.items
                     .filter { it.isEpisode && it.parentMetaId == showId }
                     .sortedForSeriesDownloads(),
+                onChooseSource = onChooseSource,
                 speeds = speeds,
                 watchStatusOf = watchStatusOf,
                 onPlay = onOpenDownload,
@@ -198,9 +206,14 @@ fun DownloadsScreen(
         onDismiss = { actionsItemId = null },
         onPlay = { actionsItem?.let(onOpenDownload) },
         onToggleTransfer = { actionsItem?.toggleTransfer() },
+        onChooseSource = { actionsItem?.let(onChooseSource) },
         onOpenDetails = { actionsItem?.let(onOpenDetails) },
         onDelete = { deleteItemId = actionsItem?.id },
     )
+
+    sourcePickerTarget?.let { target ->
+        DownloadSourcePickerDialog(target = target, onDismiss = { sourcePickerTarget = null })
+    }
 
     val deleteItem = deleteItemId?.let { id -> uiState.items.firstOrNull { it.id == id } }
     if (deleteItem != null) {
@@ -217,13 +230,30 @@ fun DownloadsScreen(
 
 private fun LazyListScope.downloadsRootContent(
     items: List<DownloadItem>,
+    preparations: List<DownloadPreparation>,
+    onChoosePreparationSource: (DownloadPreparation) -> Unit,
+    onChooseSource: (DownloadItem) -> Unit,
     speeds: Map<String, Long>,
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     onPlay: (DownloadItem) -> Unit,
     onOpenShow: (DownloadItem) -> Unit,
     onOpenActions: (DownloadItem) -> Unit,
 ) {
+    val preparingCount = preparations.count { !it.hasFailed }
+    if (preparingCount > 0) {
+        item(key = "preparing") { PreparingDownloadsRow(count = preparingCount) }
+    }
+    items(items = preparations.filter { it.hasFailed }, key = { "preparation:${it.id}" }) { preparation ->
+        FailedPreparationRow(
+            preparation = preparation,
+            onRetry = { BatchDownloadQueuer.retry(preparation) },
+            onChooseSource = { onChoosePreparationSource(preparation) },
+            onDismiss = { BatchDownloadQueuer.dismiss(preparation.id) },
+        )
+    }
+
     if (items.isEmpty()) {
+        if (preparations.isNotEmpty()) return
         item(key = "empty") {
             DownloadsEmptyState(
                 title = stringResource(Res.string.downloads_empty_title),
@@ -233,7 +263,7 @@ private fun LazyListScope.downloadsRootContent(
         return
     }
 
-    val activeItems = items.filter { it.status != DownloadStatus.Completed }
+    val activeItems = items.filter { it.status != DownloadStatus.Completed }.sortedWith(activeDownloadOrder)
     val entries = items.downloadedEntries()
 
     item(key = "summary") {
@@ -248,7 +278,7 @@ private fun LazyListScope.downloadsRootContent(
 
     if (activeItems.isNotEmpty()) {
         item(key = "active_header") {
-            val hasDownloading = activeItems.any { it.status == DownloadStatus.Downloading }
+            val hasDownloading = activeItems.any { it.isActive }
             val hasPaused = activeItems.any { it.status == DownloadStatus.Paused }
             SectionHeader(
                 title = stringResource(Res.string.downloads_section_active),
@@ -256,13 +286,13 @@ private fun LazyListScope.downloadsRootContent(
                     activeItems.size < 2 -> null
                     hasDownloading -> stringResource(Res.string.downloads_pause_all)
                     hasPaused -> stringResource(Res.string.downloads_resume_all)
-                    else -> null
+                    else -> stringResource(Res.string.downloads_retry_all)
                 },
                 onAction = {
                     if (hasDownloading) {
                         DownloadsRepository.pauseActiveDownloads()
                     } else {
-                        DownloadsRepository.resumePausedDownloads()
+                        DownloadsRepository.resumeOrRetryAllDownloads()
                     }
                 },
             )
@@ -273,6 +303,7 @@ private fun LazyListScope.downloadsRootContent(
                 speedBytesPerSecond = speeds[item.id],
                 inShowPage = false,
                 onToggle = item::toggleTransfer,
+                onChooseSource = { onChooseSource(item) },
                 onOpenActions = { onOpenActions(item) },
             )
         }
@@ -311,6 +342,7 @@ private fun LazyListScope.downloadsRootContent(
 
 private fun LazyListScope.downloadsShowContent(
     episodes: List<DownloadItem>,
+    onChooseSource: (DownloadItem) -> Unit,
     speeds: Map<String, Long>,
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     onPlay: (DownloadItem) -> Unit,
@@ -366,6 +398,7 @@ private fun LazyListScope.downloadsShowContent(
                         speedBytesPerSecond = speeds[item.id],
                         inShowPage = true,
                         onToggle = item::toggleTransfer,
+                        onChooseSource = { onChooseSource(item) },
                         onOpenActions = { onOpenActions(item) },
                     )
                 }
@@ -514,6 +547,20 @@ private fun List<DownloadItem>.downloadedEntries(): List<DownloadedEntry> {
         }
     return (movies + shows).sortedByDescending { it.addedAtEpochMs }
 }
+
+/** What is happening now comes first, then what needs attention, then the queue in its own order. */
+private val activeDownloadOrder: Comparator<DownloadItem> =
+    compareBy<DownloadItem> {
+        when (it.status) {
+            DownloadStatus.Downloading -> 0
+            DownloadStatus.Failed -> 1
+            DownloadStatus.Paused -> 2
+            DownloadStatus.Queued, DownloadStatus.Completed -> 3
+        }
+    }
+        .thenBy { it.createdAtEpochMs }
+        .thenBy { it.seasonNumber ?: 0 }
+        .thenBy { it.episodeNumber ?: 0 }
 
 private fun DownloadItem.toggleTransfer() {
     when (status) {

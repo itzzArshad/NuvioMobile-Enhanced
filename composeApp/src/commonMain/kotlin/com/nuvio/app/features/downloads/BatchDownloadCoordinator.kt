@@ -71,7 +71,18 @@ data class BatchDownloadPlan(
     val visibleSeason: Int = availableSeasons.firstOrNull() ?: 0,
     val seasonPlans: Map<Int, PlannedSeasonEpisodes> = emptyMap(),
     val isSingleTitle: Boolean = false,
+    /** A source the user chose for every episode; each one uses its matching release if it has one. */
+    val sourceForAll: StreamItem? = null,
 ) {
+    /** How many planned episodes have a source. */
+    val readyCount: Int
+        get() = seasonPlans.filterKeys { it in seasonsToSource }.values.sumOf { it.readyToDownloadCount }
+
+    /** Size of all chosen sources whose size is known. */
+    val knownSizeBytes: Long
+        get() = seasonPlans.filterKeys { it in seasonsToSource }.values
+            .sumOf { season -> season.episodes.sumOf { it.sizeBytes ?: 0L } }
+
     val totalSelectedCount: Int
         get() = selectedEpisodeKeys.size
 
@@ -362,15 +373,20 @@ object BatchDownloadCoordinator {
                                     timeoutMs = SOURCE_LOAD_TIMEOUT_MS,
                                 )
                             }.getOrElse { emptyList() }
+                            val downloadable = streams.filter { it.canBeDownloaded() }
                             val selection = StreamSourcePrefillSelector.selectForBatch(streams, preferredResolution)
 
                             updateEpisode(plan.meta.id, season, episode) { item ->
+                                // Read here, so a source chosen for all during this lookup counts too.
+                                val matching = _activePlan.value?.sourceForAll?.let { findMatchingSource(it, downloadable) }
                                 if (item.status == EpisodePlanStatus.AlreadyDownloaded) item
-                                else if (selection == null) {
-                                    item.copy(allAvailableStreams = streams, status = EpisodePlanStatus.NoSourceFound)
+                                else if (matching != null) {
+                                    item.withSelectedStream(matching).copy(allAvailableStreams = downloadable)
+                                } else if (selection == null) {
+                                    item.copy(allAvailableStreams = downloadable, status = EpisodePlanStatus.NoSourceFound)
                                 } else {
                                     item.withSelectedStream(selection.stream, selection.facts, selection.sizeBytes)
-                                        .copy(allAvailableStreams = streams)
+                                        .copy(allAvailableStreams = downloadable)
                                 }
                             }
                         } finally {
@@ -389,13 +405,34 @@ object BatchDownloadCoordinator {
 
     fun overrideEpisodeStream(season: Int, episode: MetaVideo, stream: StreamItem) {
         val plan = _activePlan.value ?: return
-        val facts = DebridStreamMetadata.facts(stream, DebridStreamPreferences())
-        updateEpisode(plan.meta.id, season, episode) {
-            it.withSelectedStream(stream, facts, StreamSourcePrefillSelector.sizeBytes(stream))
+        updateEpisode(plan.meta.id, season, episode) { it.withSelectedStream(stream) }
+    }
+
+    /**
+     * Uses [stream] for [episode] and the matching release for every other planned episode, those
+     * whose sources are still loading included. Episodes without a match keep their source.
+     */
+    fun useSourceForAll(season: Int, episode: MetaVideo, stream: StreamItem) {
+        _activePlan.update { current ->
+            current?.copy(
+                sourceForAll = stream,
+                seasonPlans = current.seasonPlans.mapValues { (planSeason, seasonPlan) ->
+                    seasonPlan.copy(
+                        episodes = seasonPlan.episodes.map { item ->
+                            if (planSeason == season && item.episode == episode) return@map item.withSelectedStream(stream)
+                            findMatchingSource(stream, item.allAvailableStreams)?.let { item.withSelectedStream(it) } ?: item
+                        },
+                    )
+                },
+            )
         }
     }
 
-    private fun PlannedEpisodeItem.withSelectedStream(stream: StreamItem, facts: DebridStreamFacts, sizeBytes: Long? = null) = copy(
+    private fun PlannedEpisodeItem.withSelectedStream(
+        stream: StreamItem,
+        facts: DebridStreamFacts = DebridStreamMetadata.facts(stream, DebridStreamPreferences()),
+        sizeBytes: Long? = null,
+    ) = copy(
         streamCandidate = stream,
         resolutionLabel = facts.qualityBadge(),
         sizeBytes = sizeBytes ?: StreamSourcePrefillSelector.sizeBytes(stream),

@@ -194,6 +194,8 @@ internal fun StreamCard(
             }
         }
 
+        StreamCardDownloadButton(stream)
+
         if (showAddonLogo) {
             Spacer(modifier = Modifier.width(12.dp))
             Column(

@@ -54,6 +54,15 @@ internal fun DownloadShowDestination(
     )
 }
 
+/** Opens the Downloads page, where a download that was just started shows its progress. */
+@Composable
+internal fun rememberOpenDownloads(navController: NuvioNavigator): () -> Unit {
+    val title = stringResource(Res.string.compose_settings_root_downloads_title)
+    return {
+        navController.navigate(DownloadsRoute(title)) { launchSingleTop = true }
+    }
+}
+
 private fun NuvioNavigator.openDownloadDetails(item: DownloadItem) {
     navigate(
         DetailRoute(

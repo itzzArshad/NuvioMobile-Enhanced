@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,7 +47,11 @@ import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.downloads.BatchDialogStep
+import com.nuvio.app.features.downloads.DownloadSourceList
+import com.nuvio.app.features.downloads.DownloadTextSeparator
 import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.downloads.dialogListMaxHeight
+import com.nuvio.app.features.downloads.formatBytes
 import com.nuvio.app.features.downloads.EpisodePlanStatus
 import com.nuvio.app.features.downloads.PlannedEpisodeItem
 import com.nuvio.app.features.downloads.BatchDownloadCoordinator
@@ -58,7 +61,6 @@ import com.nuvio.app.features.downloads.batchKey
 import com.nuvio.app.features.downloads.localizedEpisodeLabel
 import com.nuvio.app.features.downloads.isBatchEpisodeUnavailable
 import com.nuvio.app.features.downloads.isBatchEpisodeDownloaded
-import com.nuvio.app.features.streams.StreamSourcePrefillSelector
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.releaseSummary
 import nuvio.composeapp.generated.resources.*
@@ -73,6 +75,7 @@ fun BatchDownloadDialog(
     onConfirm: () -> Unit,
 ) {
     var overrideTargetItem by remember { mutableStateOf<PlannedEpisodeItem?>(null) }
+    var overrideAppliesToAll by remember { mutableStateOf(false) }
 
     when (val step = plan.step) {
         is BatchDialogStep.EpisodeSelection -> {
@@ -88,7 +91,10 @@ fun BatchDownloadDialog(
                 seasonIndex = step.seasonIndex,
                 onDismissRequest = onDismissRequest,
                 onConfirm = onConfirm,
-                onOverrideClicked = { overrideTargetItem = it },
+                onOverrideClicked = { item, forAll ->
+                    overrideAppliesToAll = forAll
+                    overrideTargetItem = item
+                },
             )
         }
     }
@@ -101,12 +107,15 @@ fun BatchDownloadDialog(
         }
         StreamOverrideDialog(
             target = overrideItem,
+            canApplyToAll = plan.totalSelectedCount > 1 && !plan.isSingleTitle,
+            appliesToAll = overrideAppliesToAll,
+            onAppliesToAllChange = { overrideAppliesToAll = it },
             onSelect = { stream ->
-                BatchDownloadCoordinator.overrideEpisodeStream(
-                    season = currentSeason,
-                    episode = overrideItem.episode,
-                    stream = stream,
-                )
+                if (overrideAppliesToAll) {
+                    BatchDownloadCoordinator.useSourceForAll(currentSeason, overrideItem.episode, stream)
+                } else {
+                    BatchDownloadCoordinator.overrideEpisodeStream(currentSeason, overrideItem.episode, stream)
+                }
                 overrideTargetItem = null
             },
             onDismiss = { overrideTargetItem = null },
@@ -206,7 +215,7 @@ private fun EpisodeSelectionDialog(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp),
+                    .heightIn(max = dialogListMaxHeight()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(
@@ -306,7 +315,7 @@ private fun SourceSelectionDialog(
     seasonIndex: Int,
     onDismissRequest: () -> Unit,
     onConfirm: () -> Unit,
-    onOverrideClicked: (PlannedEpisodeItem) -> Unit,
+    onOverrideClicked: (item: PlannedEpisodeItem, forAll: Boolean) -> Unit,
 ) {
     val totalSeasons = plan.seasonsToSource.size
     val currentSeason = plan.seasonsToSource[seasonIndex]
@@ -357,10 +366,22 @@ private fun SourceSelectionDialog(
             }
 
             val episodes = currentSeasonPlan?.episodes.orEmpty()
+            val firstWithSources = episodes.firstOrNull { it.allAvailableStreams.isNotEmpty() }
+            if (!plan.isSingleTitle && plan.totalSelectedCount > 1 && firstWithSources != null) {
+                OutlinedButton(
+                    onClick = { onOverrideClicked(firstWithSources, true) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(Res.string.downloads_same_source_for_all),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 280.dp),
+                    .heightIn(max = dialogListMaxHeight()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(
@@ -371,9 +392,19 @@ private fun SourceSelectionDialog(
                         item = item,
                         season = currentSeason,
                         defaultTitle = plan.meta.name,
-                        onChangeSource = { onOverrideClicked(item) },
+                        onChangeSource = { onOverrideClicked(item, false) },
                     )
                 }
+            }
+            if (!plan.isSingleTitle && plan.readyCount > 0) {
+                Text(
+                    text = listOfNotNull(
+                        stringResource(Res.string.downloads_ready_summary, plan.readyCount),
+                        plan.knownSizeBytes.takeIf { it > 0L }?.let(::formatBytes),
+                    ).joinToString(DownloadTextSeparator),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
@@ -526,6 +557,9 @@ private fun EpisodeSourcePlanRow(
 @Composable
 private fun StreamOverrideDialog(
     target: PlannedEpisodeItem,
+    canApplyToAll: Boolean,
+    appliesToAll: Boolean,
+    onAppliesToAllChange: (Boolean) -> Unit,
     onSelect: (StreamItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -548,71 +582,33 @@ private fun StreamOverrideDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(streams) { stream ->
-                    val summary = remember(stream) {
-                        stream.releaseSummary(StreamSourcePrefillSelector.sizeBytes(stream))
-                    }
-                    val isCurrentSelection = stream == target.streamCandidate
-
-                    val titleText = summary.releaseName
-                        ?: stream.streamLabel.ifBlank { stream.name ?: stringResource(Res.string.downloads_stream_fallback_title) }
-                    val subtitleText = summary.details
-
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(stream) },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isCurrentSelection) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        },
-                        border = if (isCurrentSelection) {
-                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                        } else null,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = titleText,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (subtitleText.isNotBlank()) {
-                                    Text(
-                                        text = subtitleText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isCurrentSelection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            if (isCurrentSelection) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
+            if (canApplyToAll) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onAppliesToAllChange(!appliesToAll) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = appliesToAll, onCheckedChange = onAppliesToAllChange)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(Res.string.downloads_use_for_all_episodes),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(Res.string.downloads_use_for_all_episodes_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
+            DownloadSourceList(
+                streams = streams,
+                isCurrent = { it == target.streamCandidate },
+                onSelect = onSelect,
+            )
         }
 
         DialogButtons {

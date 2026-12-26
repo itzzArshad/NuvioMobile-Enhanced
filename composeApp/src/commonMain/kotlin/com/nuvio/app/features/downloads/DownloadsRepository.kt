@@ -66,8 +66,10 @@ object DownloadsRepository {
                 val becameWifiOnly = lastAllowMobile == true && !allowMobile
                 lastAllowMobile = allowMobile
                 if (!networkAllowed || becameWifiOnly || (ruleChanged && DownloadsPlatformDownloader.restartKeepsProgress)) {
+                    // The system applies the Wi-Fi rule to its own transfers and waits by itself.
                     val runningIds = _uiState.value.items
                         .filter { it.status == DownloadStatus.Downloading }
+                        .filter { ruleChanged || !DownloadsPlatformDownloader.continuesWithoutApp(it) }
                         .mapTo(mutableSetOf()) { it.id }
                     setStatus(runningIds, DownloadStatus.Queued)
                 }
@@ -362,6 +364,58 @@ object DownloadsRepository {
         }
     }
 
+    /**
+     * Starts the whole queue, over the usual limits, because a suspended app can't start the next
+     * download itself. The platform's system downloader spaces the transfers out.
+     */
+    internal fun startQueuedDownloadsForBackground() {
+        if (!hasLoaded) return
+        val now = DownloadsClock.nowEpochMs()
+        val started = _uiState.value.items
+            .filter { it.status == DownloadStatus.Queued && it.torrentSource == null }
+            .sortedBy { it.createdAtEpochMs }
+            .map { it.copy(status = DownloadStatus.Downloading, updatedAtEpochMs = now, errorMessage = null) }
+        if (started.isEmpty()) return
+        val startedById = started.associateBy { it.id }
+        publish(_uiState.value.items.map { startedById[it.id] ?: it })
+        persist()
+        started.forEach(::startDownload)
+    }
+
+    /** Puts downloads that never got going in the background back in the queue; the rest go on. */
+    internal fun onReturnedFromBackground() {
+        if (!hasLoaded) return
+        val policy = DownloadQueuePolicy.current()
+        val (begun, waiting) = _uiState.value.items
+            .filter { it.status == DownloadStatus.Downloading }
+            .partition { it.downloadedBytes > 0L }
+        val kept = begun.toMutableList()
+        val requeuedIds = mutableSetOf<String>()
+        waiting.sortedBy { it.createdAtEpochMs }.forEach { item ->
+            if (policy.canStart(item.showKey, kept)) kept += item else requeuedIds += item.id
+        }
+        setStatus(requeuedIds, DownloadStatus.Queued)
+        advanceDownloadQueue()
+    }
+
+    /** Downloads [item] again from [stream], in place of its current source. */
+    fun replaceSource(item: DownloadItem, stream: StreamItem): DownloadEnqueueResult = enqueueFromStream(
+        contentType = item.contentType,
+        videoId = item.videoId,
+        parentMetaId = item.parentMetaId,
+        parentMetaType = item.parentMetaType,
+        title = item.title,
+        logo = item.logo,
+        poster = item.poster,
+        background = item.background,
+        seasonNumber = item.seasonNumber,
+        episodeNumber = item.episodeNumber,
+        episodeTitle = item.episodeTitle,
+        episodeThumbnail = item.episodeThumbnail,
+        stream = stream,
+        showMeta = null,
+    )
+
     fun pauseDownload(downloadId: String) {
         pauseDownloads(listOf(downloadId))
     }
@@ -421,14 +475,6 @@ object DownloadsRepository {
             .filter { it.isResumable }
             .map { it.id }
             .let(::resumeDownloads)
-    }
-
-    fun resumePausedDownloads() {
-        ensureLoaded()
-        _uiState.value.items
-            .filter { it.status == DownloadStatus.Paused }
-            .map { it.id }
-            .forEach(::resumeDownload)
     }
 
     fun resumeDownload(downloadId: String) {
@@ -534,7 +580,10 @@ object DownloadsRepository {
 
         val queuedNormalized = normalized.map { item ->
             if (item.status == DownloadStatus.Downloading) {
-                if (restorePolicy.canStart(item.showKey, keptDownloading)) {
+                if (
+                    DownloadsPlatformDownloader.continuesWithoutApp(item) ||
+                    restorePolicy.canStart(item.showKey, keptDownloading)
+                ) {
                     keptDownloading += item
                     item
                 } else {
@@ -572,7 +621,8 @@ object DownloadsRepository {
                         } else {
                             current.copy(
                                 downloadedBytes = downloadedBytes.coerceAtLeast(0L),
-                                totalBytes = totalBytes?.takeIf { it > 0L },
+                                // Unknown until the server answers; keep the size so a resume doesn't show 0%.
+                                totalBytes = totalBytes?.takeIf { it > 0L } ?: current.totalBytes,
                                 updatedAtEpochMs = DownloadsClock.nowEpochMs(),
                                 errorMessage = null,
                             )

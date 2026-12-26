@@ -46,10 +46,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,11 +81,16 @@ import com.nuvio.app.core.ui.NuvioInputField
 import com.nuvio.app.core.ui.NuvioBottomSheetActionRow
 import com.nuvio.app.core.ui.NuvioBottomSheetDivider
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
+import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.backdropControlColor
 import com.nuvio.app.core.ui.dismissNuvioBottomSheet
 import com.nuvio.app.core.ui.rememberArtworkBackdrop
+import com.nuvio.app.features.downloads.DownloadSourceResolution
+import com.nuvio.app.features.downloads.DownloadSourceResolver
+import com.nuvio.app.features.downloads.DownloadStatus
 import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.downloads.buildLogicalKey
 import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -98,15 +105,12 @@ import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.toastMessage
 import com.nuvio.app.features.player.PlayerSettingsRepository
-import com.nuvio.app.features.servers.ServerStreams
-import com.nuvio.app.features.servers.serverDownloadMessage
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.watchedItemKeys
 import com.nuvio.app.navigation.LocalUseNativeNavigation
 import com.nuvio.app.navigation.LocalNativeNavigationBarHidden
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import nuvio.composeapp.generated.resources.*
@@ -152,6 +156,7 @@ fun StreamsScreen(
         resumePositionMs: Long?,
         resumeProgressFraction: Float?,
     ) -> Unit = { _, _, _, _ -> },
+    onOpenDownloads: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -183,9 +188,10 @@ fun StreamsScreen(
         WatchedRepository.ensureLoaded()
         WatchedRepository.uiState
     }.collectAsStateWithLifecycle()
-    remember {
+    val downloadsUiState by remember {
         DownloadsRepository.ensureLoaded()
-    }
+        DownloadsRepository.uiState
+    }.collectAsStateWithLifecycle()
     val isEpisode = seasonNumber != null && episodeNumber != null
     val clipboardManager = LocalClipboardManager.current
     val streamLinkCopiedText = stringResource(Res.string.streams_link_copied)
@@ -259,6 +265,13 @@ fun StreamsScreen(
         )
     }
 
+    val titleDownload = remember(parentMetaId, seasonNumber, episodeNumber) {
+        val key = buildLogicalKey(parentMetaId, seasonNumber, episodeNumber)
+        derivedStateOf { downloadsUiState.items.firstOrNull { it.logicalContentKey == key } }
+    }
+    val preparingDownload = remember(videoId) { mutableStateOf<StreamItem?>(null) }
+    var replacementTarget by remember(videoId) { mutableStateOf<StreamItem?>(null) }
+
     val startStreamDownload: (StreamItem) -> Unit = { stream ->
         fun enqueueDownload(downloadStream: StreamItem) {
             val result = DownloadsRepository.enqueueFromStream(
@@ -277,34 +290,47 @@ fun StreamsScreen(
                 stream = downloadStream,
                 episodeOverview = episodeOverview,
             )
-            NuvioToastController.show(result.toastMessage())
+            if (result.isSuccess) onOpenDownloads() else NuvioToastController.show(result.toastMessage())
         }
-        if (stream.needsServerPreparation) {
+        if (stream.needsServerPreparation || DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream)) {
+            preparingDownload.value = stream
             downloadScope.launch {
-                val prepared = try {
-                    ServerStreams.prepareDownload(stream)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    NuvioToastController.show(error.serverDownloadMessage())
-                    return@launch
-                }
-                enqueueDownload(prepared)
-            }
-        } else if (DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream)) {
-            downloadScope.launch {
-                val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(
-                    stream = stream,
-                    season = seasonNumber,
-                    episode = episodeNumber,
-                )
-                when (resolved) {
-                    is DirectDebridPlayableResult.Success -> enqueueDownload(resolved.stream)
-                    else -> resolved.toastMessage()?.let { NuvioToastController.show(it) }
+                try {
+                    when (val resolution = DownloadSourceResolver.resolve(stream, seasonNumber, episodeNumber)) {
+                        is DownloadSourceResolution.Ready -> enqueueDownload(resolution.stream)
+                        is DownloadSourceResolution.Failed -> NuvioToastController.show(resolution.message)
+                    }
+                } finally {
+                    if (preparingDownload.value == stream) preparingDownload.value = null
                 }
             }
         } else {
             enqueueDownload(stream)
+        }
+    }
+    // A new source starts over, so ask before throwing away what another one has already brought.
+    val requestStreamDownload: (StreamItem) -> Unit = { stream ->
+        val existing = titleDownload.value
+        when {
+            preparingDownload.value != null -> Unit
+            existing != null && existing.status != DownloadStatus.Failed && existing.downloadedBytes > 0L ->
+                replacementTarget = stream
+            else -> startStreamDownload(stream)
+        }
+    }
+    val latestRequestDownload by rememberUpdatedState(requestStreamDownload)
+    val latestOpenDownloads by rememberUpdatedState(onOpenDownloads)
+    val streamDownloads = remember(titleDownload, preparingDownload) {
+        StreamDownloads(
+            item = titleDownload,
+            preparing = preparingDownload,
+            onDownload = { latestRequestDownload(it) },
+            onOpenDownloads = { latestOpenDownloads() },
+        )
+    }
+    val downloadStatus: @Composable (Modifier) -> Unit = { statusModifier ->
+        titleDownload.value?.takeIf { it.status != DownloadStatus.Completed }?.let { item ->
+            StreamDownloadStatusCard(item = item, onOpenDownloads = onOpenDownloads, modifier = statusModifier)
         }
     }
 
@@ -317,53 +343,57 @@ fun StreamsScreen(
     ) {
         val isTabletLayout = maxWidth >= 768.dp
 
-        if (isTabletLayout) {
-            TabletStreamsLayout(
-                isEpisode = isEpisode,
-                showSearchField = streamDisplaySettings.showStreamSearch,
-                searchQuery = streamSearchQuery,
-                onSearchQueryChange = { streamSearchQuery = it },
-                title = title,
-                logo = logo,
-                poster = poster,
-                background = background,
-                episodeThumbnail = episodeThumbnail,
-                seasonNumber = seasonNumber,
-                episodeNumber = episodeNumber,
-                episodeTitle = episodeTitle,
-                uiState = uiState,
-                debridEnabled = debridSettings.canResolvePlayableLinks,
-                appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
-                resumePositionMs = effectiveResumePositionMs,
-                resumeProgressFraction = effectiveResumeProgressFraction,
-                onStreamSelected = onStreamSelected,
-                onStreamLongPress = { stream -> streamActionsTarget = stream },
-                onRefresh = reloadStreams,
-                backgroundMode = streamDisplaySettings.backgroundMode,
-            )
-        } else {
-            MobileStreamsLayout(
-                isEpisode = isEpisode,
-                showSearchField = streamDisplaySettings.showStreamSearch,
-                searchQuery = streamSearchQuery,
-                onSearchQueryChange = { streamSearchQuery = it },
-                backgroundMode = streamDisplaySettings.backgroundMode,
-                title = title,
-                logo = logo,
-                heroArtwork = heroArtwork,
-                seasonNumber = seasonNumber,
-                episodeNumber = episodeNumber,
-                episodeTitle = episodeTitle,
-                blurEpisodeThumbnail = blurEpisodeThumbnail,
-                uiState = uiState,
-                debridEnabled = debridSettings.canResolvePlayableLinks,
-                appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
-                resumePositionMs = effectiveResumePositionMs,
-                resumeProgressFraction = effectiveResumeProgressFraction,
-                onStreamSelected = onStreamSelected,
-                onStreamLongPress = { stream -> streamActionsTarget = stream },
-                onRefresh = reloadStreams,
-            )
+        CompositionLocalProvider(LocalStreamDownloads provides streamDownloads) {
+            if (isTabletLayout) {
+                TabletStreamsLayout(
+                    downloadStatus = downloadStatus,
+                    isEpisode = isEpisode,
+                    showSearchField = streamDisplaySettings.showStreamSearch,
+                    searchQuery = streamSearchQuery,
+                    onSearchQueryChange = { streamSearchQuery = it },
+                    title = title,
+                    logo = logo,
+                    poster = poster,
+                    background = background,
+                    episodeThumbnail = episodeThumbnail,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = episodeNumber,
+                    episodeTitle = episodeTitle,
+                    uiState = uiState,
+                    debridEnabled = debridSettings.canResolvePlayableLinks,
+                    appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
+                    resumePositionMs = effectiveResumePositionMs,
+                    resumeProgressFraction = effectiveResumeProgressFraction,
+                    onStreamSelected = onStreamSelected,
+                    onStreamLongPress = { stream -> streamActionsTarget = stream },
+                    onRefresh = reloadStreams,
+                    backgroundMode = streamDisplaySettings.backgroundMode,
+                )
+            } else {
+                MobileStreamsLayout(
+                    downloadStatus = downloadStatus,
+                    isEpisode = isEpisode,
+                    showSearchField = streamDisplaySettings.showStreamSearch,
+                    searchQuery = streamSearchQuery,
+                    onSearchQueryChange = { streamSearchQuery = it },
+                    backgroundMode = streamDisplaySettings.backgroundMode,
+                    title = title,
+                    logo = logo,
+                    heroArtwork = heroArtwork,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = episodeNumber,
+                    episodeTitle = episodeTitle,
+                    blurEpisodeThumbnail = blurEpisodeThumbnail,
+                    uiState = uiState,
+                    debridEnabled = debridSettings.canResolvePlayableLinks,
+                    appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
+                    resumePositionMs = effectiveResumePositionMs,
+                    resumeProgressFraction = effectiveResumeProgressFraction,
+                    onStreamSelected = onStreamSelected,
+                    onStreamLongPress = { stream -> streamActionsTarget = stream },
+                    onRefresh = reloadStreams,
+                )
+            }
         }
 
         Row(
@@ -386,6 +416,34 @@ fun StreamsScreen(
             )
         }
 
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(LocalVerticalBarPadding.current)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                .padding(
+                    end = 12.dp,
+                    top = if (useNativeNavigation && !nativeNavigationBarHidden) 52.dp else 8.dp,
+                ),
+        ) {
+            StreamsDownloadsButton(items = downloadsUiState.items, onClick = onOpenDownloads)
+        }
+
+        replacementTarget?.let { stream ->
+            NuvioStatusModal(
+                title = stringResource(Res.string.downloads_replace_title),
+                message = stringResource(Res.string.downloads_replace_message),
+                isVisible = true,
+                destructive = true,
+                confirmText = stringResource(Res.string.downloads_replace_confirm),
+                dismissText = stringResource(Res.string.action_cancel),
+                onConfirm = {
+                    replacementTarget = null
+                    startStreamDownload(stream)
+                },
+                onDismiss = { replacementTarget = null },
+            )
+        }
 
         StreamActionsSheet(
             stream = streamActionsTarget,
@@ -425,7 +483,7 @@ fun StreamsScreen(
                     NuvioToastController.show(noDirectStreamLinkText)
                 }
             },
-            onDownload = startStreamDownload,
+            onDownload = requestStreamDownload,
             onOpen = { stream, openExternally ->
                 onStreamActionOpen(
                     stream,
@@ -440,6 +498,7 @@ fun StreamsScreen(
 
 @Composable
 private fun MobileStreamsLayout(
+    downloadStatus: @Composable (Modifier) -> Unit,
     isEpisode: Boolean,
     showSearchField: Boolean,
     searchQuery: String,
@@ -510,6 +569,7 @@ private fun MobileStreamsLayout(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                         )
                     }
+                    downloadStatus(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                     ProviderFilterRow(
                         groups = uiState.groups,
                         selectedFilter = uiState.selectedFilter,

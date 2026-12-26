@@ -1,6 +1,7 @@
 package com.nuvio.app.features.downloads
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,12 +43,17 @@ import nuvio.composeapp.generated.resources.action_resume
 import nuvio.composeapp.generated.resources.action_retry
 import nuvio.composeapp.generated.resources.compose_action_pause
 import nuvio.composeapp.generated.resources.details_actions_menu_label
+import nuvio.composeapp.generated.resources.downloads_choose_source
+import nuvio.composeapp.generated.resources.downloads_dismiss
 import nuvio.composeapp.generated.resources.downloads_downloading_count
 import nuvio.composeapp.generated.resources.downloads_episodes
+import nuvio.composeapp.generated.resources.downloads_preparing
+import nuvio.composeapp.generated.resources.downloads_preparing_hint
 import nuvio.composeapp.generated.resources.downloads_speed
 import nuvio.composeapp.generated.resources.downloads_status_downloading
 import nuvio.composeapp.generated.resources.downloads_status_failed
 import nuvio.composeapp.generated.resources.downloads_status_paused
+import nuvio.composeapp.generated.resources.downloads_status_queued
 import nuvio.composeapp.generated.resources.downloads_torrent_waiting
 import nuvio.composeapp.generated.resources.episodes_cd_watched
 import nuvio.composeapp.generated.resources.home_continue_watching_watched
@@ -64,6 +70,7 @@ internal fun ActiveDownloadRow(
     speedBytesPerSecond: Long?,
     inShowPage: Boolean,
     onToggle: () -> Unit,
+    onChooseSource: () -> Unit,
     onOpenActions: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
@@ -83,7 +90,9 @@ internal fun ActiveDownloadRow(
                 StatusText(
                     text = item.errorMessage ?: stringResource(Res.string.downloads_status_failed),
                     color = tokens.colors.danger,
+                    maxLines = 2,
                 )
+                TextAction(text = stringResource(Res.string.downloads_choose_source), onClick = onChooseSource)
             } else {
                 StatusText(text = activeStatusText(item, speedBytesPerSecond))
                 if (item.torrentSource != null && item.status == DownloadStatus.Downloading) {
@@ -100,6 +109,78 @@ internal fun ActiveDownloadRow(
         trailing = {
             TransferButton(item = item, progress = progress, onClick = onToggle)
         },
+    )
+}
+
+/** How many chosen episodes are still having their links prepared. */
+@Composable
+internal fun PreparingDownloadsRow(count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(NuvioTokens.Icon.md),
+            strokeWidth = NuvioTokens.Space.s2,
+        )
+        Column {
+            Text(
+                text = pluralStringResource(Res.plurals.downloads_preparing, count, count),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.nuvio.colors.textPrimary,
+            )
+            StatusText(text = stringResource(Res.string.downloads_preparing_hint))
+        }
+    }
+}
+
+/** A chosen source that could not become a download, with ways to go on. */
+@Composable
+internal fun FailedPreparationRow(
+    preparation: DownloadPreparation,
+    onRetry: () -> Unit,
+    onChooseSource: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val episode = preparation.item.episode
+    DownloadRow(
+        artwork = { DownloadThumbnail(imageUrl = episode.thumbnail ?: preparation.meta.background) },
+        title = preparation.meta.name,
+        subtitle = preparation.target.episode?.let { number ->
+            localizedEpisodeLabel(preparation.target.season ?: 0, number, episode.title)
+        },
+        onClick = onChooseSource,
+        onLongClick = null,
+        footer = {
+            StatusText(text = preparation.errorMessage.orEmpty(), color = tokens.colors.danger, maxLines = 2)
+            Row(horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s16)) {
+                TextAction(text = stringResource(Res.string.downloads_choose_source), onClick = onChooseSource)
+                TextAction(text = stringResource(Res.string.downloads_dismiss), onClick = onDismiss)
+            }
+        },
+        trailing = {
+            IconButton(onClick = onRetry) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = stringResource(Res.string.action_retry),
+                    tint = tokens.colors.danger,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun TextAction(text: String, onClick: () -> Unit) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.nuvio.colors.accent,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = NuvioTokens.Space.s8),
     )
 }
 
@@ -325,12 +406,13 @@ private fun MoreActionsButton(onClick: () -> Unit) {
 private fun StatusText(
     text: String,
     color: Color = MaterialTheme.nuvio.colors.textMuted,
+    maxLines: Int = 1,
 ) {
     Text(
         text = text,
         style = MaterialTheme.nuvioTypeScale.bodySm,
         color = color,
-        maxLines = 1,
+        maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
     )
 }
@@ -344,7 +426,7 @@ private fun torrentStatusText(stats: P2pDownloadStreamStats?): String =
     }
 
 @Composable
-private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): String {
+internal fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): String {
     val total = item.totalBytes?.takeIf { it > 0L }
     val transferred = if (total != null) {
         "${formatBytes(item.downloadedBytes)} / ${formatBytes(total)}"
@@ -353,6 +435,10 @@ private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): St
     }
     if (item.status == DownloadStatus.Paused) {
         return stringResource(Res.string.downloads_status_paused, transferred)
+    }
+    if (item.status == DownloadStatus.Queued) {
+        val queued = stringResource(Res.string.downloads_status_queued)
+        return if (item.downloadedBytes > 0L) listOf(queued, transferred).joinToString(DownloadTextSeparator) else queued
     }
     val percent = "${(item.progressFraction * 100f).toInt()}%"
     val speed = speedBytesPerSecond?.takeIf { it > 0L }

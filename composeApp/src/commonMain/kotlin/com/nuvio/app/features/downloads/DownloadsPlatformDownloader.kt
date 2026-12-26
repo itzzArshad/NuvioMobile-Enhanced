@@ -51,6 +51,9 @@ internal expect object DownloadsPlatformDownloader {
         onQueued: () -> Unit,
     ): DownloadsTaskHandle
 
+    /** Whether the system is downloading [item] on its own, so it goes on when the app is closed. */
+    fun continuesWithoutApp(item: DownloadItem): Boolean
+
     fun restoreItem(item: DownloadItem): DownloadItem
 
     fun pauseRestoredItem(item: DownloadItem)

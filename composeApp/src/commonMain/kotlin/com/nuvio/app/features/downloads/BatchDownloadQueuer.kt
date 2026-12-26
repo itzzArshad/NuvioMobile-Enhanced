@@ -2,23 +2,25 @@ package com.nuvio.app.features.downloads
 
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.ui.NuvioToastController
-import com.nuvio.app.features.debrid.DebridProviders
-import com.nuvio.app.features.debrid.DebridSettingsRepository
-import com.nuvio.app.features.debrid.DirectDebridPlayableResult
-import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.streams.StreamItem
-import com.nuvio.app.features.streams.isResolverDependent
+import com.nuvio.app.features.streams.runCatchingUnlessCancelled
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.batch_download_failed_multiple
 import nuvio.composeapp.generated.resources.batch_download_failed_single
+import nuvio.composeapp.generated.resources.downloads_source_unavailable
 import org.jetbrains.compose.resources.getString
 
 /** One planned episode (or a movie) with the source chosen for it. */
@@ -27,6 +29,17 @@ internal data class BatchQueueItem(
     val episode: MetaVideo,
     val stream: StreamItem,
 )
+
+/** A chosen source on its way to becoming a download, or that could not become one. */
+internal data class DownloadPreparation(
+    val meta: MetaDetails,
+    val item: BatchQueueItem,
+    val target: BatchEpisodeTarget,
+    val errorMessage: String? = null,
+) {
+    val id: String get() = "${meta.id}|${target.season}|${target.episode}"
+    val hasFailed: Boolean get() = errorMessage != null
+}
 
 /**
  * Turns the sources chosen in the batch download dialog into downloads: resolves debrid links
@@ -38,34 +51,52 @@ internal object BatchDownloadQueuer {
     /** Parent of every running queue job; replaced when queued work must stop. */
     private var queueJob = SupervisorJob()
 
+    private val _preparations = MutableStateFlow<List<DownloadPreparation>>(emptyList())
+
+    /** Sources being prepared, and those that failed until they are retried or dismissed. */
+    val preparations: StateFlow<List<DownloadPreparation>> = _preparations.asStateFlow()
+
     fun queue(meta: MetaDetails, items: List<BatchQueueItem>) {
+        prepare(items.map { DownloadPreparation(meta, it, meta.batchTargetFor(it.episode, it.season)) })
+    }
+
+    fun retry(preparation: DownloadPreparation) = prepare(listOf(preparation.copy(errorMessage = null)))
+
+    fun dismiss(id: String) {
+        _preparations.update { current -> current.filterNot { it.id == id } }
+    }
+
+    private fun prepare(preparations: List<DownloadPreparation>) {
+        val newIds = preparations.mapTo(mutableSetOf()) { it.id }
+        _preparations.update { current -> current.filterNot { it.id in newIds } + preparations }
+
         val startingProfileId = ProfileRepository.activeProfileId
         scope.launch(queueJob + Dispatchers.Default) {
             var failedCount = 0
-            for (item in items) {
-                if (ProfileRepository.activeProfileId != startingProfileId) break
-                val target = meta.batchTargetFor(item.episode, item.season)
-                val streamToEnqueue = when (val resolved = resolveDownloadableStream(item.stream, target)) {
-                    is StreamCandidateResolution.Success -> resolved.stream
-                    StreamCandidateResolution.MissingApiKey -> {
-                        // Only debrid sources need the key; other episodes may use direct links.
-                        InAppLogger.warn("Downloads/Batch", "Missing debrid API key, skipping S${target.season}E${target.episode}")
-                        failedCount++
-                        continue
-                    }
-                    is StreamCandidateResolution.Failed -> {
-                        InAppLogger.warn("Downloads/Batch", "Skipping S${target.season}E${target.episode}: ${resolved.reason}")
-                        failedCount++
-                        continue
-                    }
-                }
+            for (preparation in preparations) {
+                if (ProfileRepository.activeProfileId != startingProfileId) return@launch
+                val target = preparation.target
+                val resolution = runCatchingUnlessCancelled {
+                    DownloadSourceResolver.resolve(preparation.item.stream, target.season, target.episode)
+                }.getOrElse { DownloadSourceResolution.Failed(getString(Res.string.downloads_source_unavailable)) }
 
-                val didEnqueue = withContext(Dispatchers.Main) {
-                    if (ProfileRepository.activeProfileId != startingProfileId) return@withContext false
-                    if (!enqueue(meta, item.episode, target, streamToEnqueue)) failedCount++
-                    true
+                withContext(Dispatchers.Main) {
+                    if (ProfileRepository.activeProfileId != startingProfileId) return@withContext
+                    val error = when (resolution) {
+                        is DownloadSourceResolution.Failed -> resolution.message
+                        is DownloadSourceResolution.Ready ->
+                            enqueue(preparation, resolution.stream).takeUnless { it.isSuccess }?.toastMessage()
+                    }
+                    if (error == null) {
+                        dismiss(preparation.id)
+                    } else {
+                        InAppLogger.warn("Downloads/Batch", "Could not queue S${target.season}E${target.episode}: $error")
+                        failedCount++
+                        _preparations.update { current ->
+                            current.map { if (it.id == preparation.id) it.copy(errorMessage = error) else it }
+                        }
+                    }
                 }
-                if (!didEnqueue) break
             }
             if (failedCount > 0 && ProfileRepository.activeProfileId == startingProfileId) {
                 val message = if (failedCount == 1) {
@@ -78,15 +109,27 @@ internal object BatchDownloadQueuer {
         }
     }
 
+    /** Whether some chosen sources have yet to become downloads. */
+    val isPreparing: Boolean
+        get() = _preparations.value.any { !it.hasFailed }
+
+    /** Waits for the sources that are being prepared now. */
+    suspend fun awaitPrepared() {
+        queueJob.children.toList().joinAll()
+    }
+
     /** Stops queue work that hasn't finished, e.g. when the profile changes. */
     fun clearLocalState() {
         queueJob.cancel()
         queueJob = SupervisorJob()
+        _preparations.value = emptyList()
     }
 
-    private fun enqueue(meta: MetaDetails, episode: MetaVideo, target: BatchEpisodeTarget, stream: StreamItem): Boolean {
-        val episodeDetails = episode.takeUnless { target.isSingleTitle }
-        val result = DownloadsRepository.enqueueFromStream(
+    /** Downloads [preparation]'s episode from [stream], whose link must already be resolved. */
+    fun enqueue(preparation: DownloadPreparation, stream: StreamItem): DownloadEnqueueResult {
+        val (meta, item, target) = preparation
+        val episodeDetails = item.episode.takeUnless { target.isSingleTitle }
+        return DownloadsRepository.enqueueFromStream(
             contentType = meta.type,
             videoId = target.streamVideoId,
             parentMetaId = meta.id,
@@ -102,52 +145,5 @@ internal object BatchDownloadQueuer {
             stream = stream,
             showMeta = meta,
         )
-        val succeeded = result.isSuccess
-        if (!succeeded) InAppLogger.warn("Downloads/Batch", "Enqueue returned ${result.name} for S${target.season}E${target.episode}")
-        return succeeded
     }
-
-    private sealed interface StreamCandidateResolution {
-        data class Success(val stream: StreamItem) : StreamCandidateResolution
-        data object MissingApiKey : StreamCandidateResolution
-        data class Failed(val reason: String) : StreamCandidateResolution
-    }
-
-    /** Turns a planned source into a direct, downloadable link, resolving debrid links if needed. */
-    private suspend fun resolveDownloadableStream(
-        candidate: StreamItem,
-        target: BatchEpisodeTarget,
-    ): StreamCandidateResolution {
-        if (candidate.isDownloadableDirectLink()) return StreamCandidateResolution.Success(candidate)
-        if (!candidate.isResolverDependent()) return StreamCandidateResolution.Failed("Could not resolve downloadable stream")
-
-        if (DirectDebridPlaybackResolver.shouldResolveToPlayableStream(candidate)) {
-            return when (val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(candidate, target.season, target.episode)) {
-                is DirectDebridPlayableResult.MissingApiKey -> StreamCandidateResolution.MissingApiKey
-                is DirectDebridPlayableResult.Success -> if (resolved.stream.isDownloadableDirectLink()) {
-                    StreamCandidateResolution.Success(resolved.stream)
-                } else {
-                    StreamCandidateResolution.Failed("Resolved link not downloadable")
-                }
-                is DirectDebridPlayableResult.Error -> StreamCandidateResolution.Failed("Failed to resolve stream link")
-                is DirectDebridPlayableResult.NotCached -> StreamCandidateResolution.Failed("Stream is no longer cached")
-                is DirectDebridPlayableResult.Stale -> StreamCandidateResolution.Failed("Stream link is stale")
-            }
-        }
-
-        val debridSettings = DebridSettingsRepository.snapshot()
-        val providerId = DebridProviders.byId(candidate.clientResolve?.service)?.id
-            ?: debridSettings.activeResolverProviderId
-        val hasMissingKey = debridSettings.apiKeyFor(providerId).isBlank() ||
-            !debridSettings.hasResolverProvider ||
-            !debridSettings.canResolvePlayableLinks
-        return if (hasMissingKey) {
-            StreamCandidateResolution.MissingApiKey
-        } else {
-            StreamCandidateResolution.Failed("Stream resolver not available")
-        }
-    }
-
-    private fun StreamItem.isDownloadableDirectLink(): Boolean =
-        isDownloadableDirectUrl(playableDirectUrl)
 }

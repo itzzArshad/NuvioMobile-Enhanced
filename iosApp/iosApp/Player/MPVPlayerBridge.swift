@@ -503,8 +503,37 @@ final class MPVPlayerViewController: UIViewController {
         let assScale: Double
     }
 
+    /// How much optional GPU work playback may do, so a warm device can cool down.
+    private enum RenderingLoad: Int {
+        /// Everything the user turned on.
+        case full
+        /// The device is getting warm or saves power: cheap scaling, no debanding or interpolation.
+        case reduced
+        /// The device is hot: also no upscaling shaders and no per-frame HDR analysis.
+        case minimal
+
+        static var current: RenderingLoad {
+            switch ProcessInfo.processInfo.thermalState {
+            case .serious, .critical: return .minimal
+            case .fair: return .reduced
+            default: return ProcessInfo.processInfo.isLowPowerModeEnabled ? .reduced : .full
+            }
+        }
+    }
+
+    private static let cheapScalers = [
+        ("scale", "bilinear"),
+        ("cscale", "bilinear"),
+        ("dscale", "bilinear"),
+        ("correct-downscaling", "no"),
+        ("linear-downscaling", "no"),
+        ("sigmoid-upscaling", "no")
+    ]
+
     private var lastLoadRequest: PendingLoadRequest?
     private var lastVideoOutputSettings: VideoOutputSettings?
+    private var renderingLoad = RenderingLoad.current
+    private var scalersBeforeReduction: [(name: String, value: String)]?
     private var lastSubtitleStyle: SubtitleStyleSettings?
     private var lastAudioOutput: String?
     private var nightModeEnabled = false
@@ -939,10 +968,11 @@ final class MPVPlayerViewController: UIViewController {
         setSetupOption("subs-match-os-language", "yes")
         setSetupOption("subs-fallback", "yes")
         setSetupOption("sub-ass-override", "no")
-        if !animeShaderPaths.isEmpty {
+        renderingLoad = .current
+        if !animeShaderPaths.isEmpty && renderingLoad != .minimal {
             setSetupOption("glsl-shaders", animeShaderPaths.joined(separator: ":"))
         }
-        if motionInterpolation {
+        if motionInterpolation && renderingLoad == .full {
             videoSyncBeforeMotionInterpolation = "audio"
             setSetupOption("interpolation", "yes")
             setSetupOption("video-sync", "display-resample")
@@ -952,10 +982,11 @@ final class MPVPlayerViewController: UIViewController {
         setSetupOption("keep-open", "yes")
         setSetupOption("target-colorspace-hint", "yes")
         setSetupOption("tone-mapping", "auto")
-        setSetupOption("hdr-compute-peak", "yes")
+        setSetupOption("hdr-compute-peak", renderingLoad == .minimal ? "no" : "yes")
         setSetupOption("demuxer-max-bytes", "\(Self.isMemoryConstrained ? Self.constrainedDemuxerMaxBytes : Self.demuxerMaxBytes)")
         setSetupOption("demuxer-max-back-bytes", "\(Self.isMemoryConstrained ? Self.constrainedDemuxerMaxBackBytes : Self.demuxerMaxBackBytes)")
-        if Self.isMemoryConstrained {
+        // On a phone's screen the costlier filters look the same but keep the GPU busy, above all with 4K.
+        if Self.isMemoryConstrained || UIDevice.current.userInterfaceIdiom == .phone {
             setSetupOption("linear-downscaling", "no")
             setSetupOption("correct-downscaling", "no")
             setSetupOption("dscale", "bilinear")
@@ -965,6 +996,8 @@ final class MPVPlayerViewController: UIViewController {
         checkError(mpv_initialize(mpv))
         isNightModeFilterAttached = false
         applyNightModeFilter()
+        scalersBeforeReduction = nil
+        applyScalers()
 
         mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG)
         mpv_observe_property(mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG)
@@ -1059,6 +1092,56 @@ final class MPVPlayerViewController: UIViewController {
                                                name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(willResignActive),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(deviceConditionsChanged),
+                                               name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(deviceConditionsChanged),
+                                               name: .NSProcessInfoPowerStateDidChange, object: nil)
+        updateRenderingLoad()
+    }
+
+    /// Posted on any thread.
+    @objc private func deviceConditionsChanged() {
+        DispatchQueue.main.async { [weak self] in self?.updateRenderingLoad() }
+    }
+
+    private func updateRenderingLoad() {
+        let load = RenderingLoad.current
+        guard load != renderingLoad, !isPlayerDestroyed else { return }
+        renderingLoad = load
+        InAppLogBridge.shared.info(
+            tag: "MPV/iOS",
+            message: "Rendering load is now \(load) (thermal state \(ProcessInfo.processInfo.thermalState.rawValue), " +
+                "low power \(ProcessInfo.processInfo.isLowPowerModeEnabled))"
+        )
+        guard mpv != nil else { return }
+        applyScalers()
+        applyOptionalVideoProcessing()
+        if motionInterpolation { applyMotionInterpolation() }
+        applyAnimeShaders()
+    }
+
+    /// Switches to cheap scaling while the load is reduced, and back to the earlier filters after it.
+    private func applyScalers() {
+        if renderingLoad == .full {
+            scalersBeforeReduction?.forEach { setStringProperty($0.name, $0.value) }
+            scalersBeforeReduction = nil
+        } else if scalersBeforeReduction == nil {
+            scalersBeforeReduction = Self.cheapScalers.map { ($0.0, getString($0.0) ?? "") }
+            Self.cheapScalers.forEach { setStringProperty($0.0, $0.1) }
+        }
+    }
+
+    /// The user's choices for costly processing, as far as the rendering load allows them.
+    private func applyOptionalVideoProcessing() {
+        guard let settings = lastVideoOutputSettings else {
+            setStringProperty("hdr-compute-peak", renderingLoad == .minimal ? "no" : "yes")
+            return
+        }
+        setStringProperty("hdr-compute-peak", settings.hdrComputePeak && renderingLoad != .minimal ? "yes" : "no")
+        setStringProperty("deband", settings.deband && renderingLoad == .full ? "yes" : "no")
+        // These run later on mpv's queue, so they must not undo motion interpolation's own setting.
+        let interpolates = (settings.interpolation || motionInterpolation) && renderingLoad == .full
+        setStringProperty("interpolation", interpolates ? "yes" : "no")
     }
 
     @objc private func willResignActive() {
@@ -1761,11 +1844,9 @@ final class MPVPlayerViewController: UIViewController {
         setStringProperty("hwdec", hardwareDecoder)
         setStringProperty("target-colorspace-hint", targetColorspaceHint ? "yes" : "no")
         setStringProperty("tone-mapping", toneMapping)
-        setStringProperty("hdr-compute-peak", hdrComputePeak ? "yes" : "no")
         setStringProperty("target-prim", targetPrimaries)
         setStringProperty("target-trc", targetTransfer)
-        setStringProperty("deband", deband ? "yes" : "no")
-        setStringProperty("interpolation", interpolation ? "yes" : "no")
+        applyOptionalVideoProcessing()
         setVideoEqualizer("brightness", brightness)
         setVideoEqualizer("contrast", contrast)
         setVideoEqualizer("saturation", saturation)
@@ -1785,7 +1866,8 @@ final class MPVPlayerViewController: UIViewController {
 
     private func applyAnimeShaders() {
         guard let mpv else { return }
-        checkError(mpv_set_property_string(mpv, "glsl-shaders", animeShaderPaths.joined(separator: ":")))
+        let paths = renderingLoad == .minimal ? [] : animeShaderPaths
+        checkError(mpv_set_property_string(mpv, "glsl-shaders", paths.joined(separator: ":")))
     }
 
     func setMotionInterpolation(_ enabled: Bool) {
@@ -1795,7 +1877,7 @@ final class MPVPlayerViewController: UIViewController {
 
     private func applyMotionInterpolation() {
         guard let mpv else { return }
-        if motionInterpolation {
+        if motionInterpolation && renderingLoad == .full {
             if videoSyncBeforeMotionInterpolation == nil {
                 videoSyncBeforeMotionInterpolation = getString("video-sync") ?? "audio"
             }

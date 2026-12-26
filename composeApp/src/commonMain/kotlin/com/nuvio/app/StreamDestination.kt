@@ -1103,6 +1103,7 @@ internal fun StreamDestination(
                         forceInternal = !openExternally,
                     )
                 },
+                onOpenDownloads = rememberOpenDownloads(navController),
                 onBack = onBack,
                 modifier = Modifier.fillMaxSize(),
             )

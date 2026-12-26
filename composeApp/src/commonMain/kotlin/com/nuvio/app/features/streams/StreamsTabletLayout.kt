@@ -60,6 +60,7 @@ import com.nuvio.app.core.i18n.localizedEpisodeTitle
 
 @Composable
 internal fun TabletStreamsLayout(
+    downloadStatus: @Composable (Modifier) -> Unit,
     isEpisode: Boolean,
     showSearchField: Boolean,
     searchQuery: String,
@@ -233,6 +234,8 @@ internal fun TabletStreamsLayout(
                                             modifier = Modifier.padding(bottom = 8.dp),
                                         )
                                     }
+
+                                    downloadStatus(Modifier.padding(bottom = 8.dp))
 
                                     ProviderFilterRow(
                                         groups = uiState.groups,

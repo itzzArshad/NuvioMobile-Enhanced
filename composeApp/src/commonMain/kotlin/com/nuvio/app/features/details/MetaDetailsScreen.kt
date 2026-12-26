@@ -218,6 +218,7 @@ fun MetaDetailsScreen(
     onOpenMoreLikeThis: ((MetaDetails) -> Unit)? = null,
     onCastClick: ((MetaPerson, String?) -> Unit)? = null,
     onCompanyClick: ((MetaCompany, String) -> Unit)? = null,
+    onOpenDownloads: () -> Unit = {},
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier,
@@ -1700,11 +1701,12 @@ fun MetaDetailsScreen(
                                     BatchDownloadCoordinator.closePlan()
                                 },
                                 onConfirm = {
-                                    val message = when (BatchDownloadCoordinator.queuePlan()) {
-                                        BatchQueueResult.Queued -> Res.string.downloads_enqueue_queued_multiple
-                                        BatchQueueResult.NothingToQueue -> Res.string.season_download_no_source_found
+                                    when (BatchDownloadCoordinator.queuePlan()) {
+                                        BatchQueueResult.Queued -> onOpenDownloads()
+                                        BatchQueueResult.NothingToQueue -> detailsScope.launch {
+                                            NuvioToastController.show(getString(Res.string.season_download_no_source_found))
+                                        }
                                     }
-                                    detailsScope.launch { NuvioToastController.show(getString(message)) }
                                 },
                             )
                         }
