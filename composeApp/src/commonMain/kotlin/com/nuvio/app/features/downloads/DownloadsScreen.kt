@@ -3,6 +3,7 @@ package com.nuvio.app.features.downloads
 import com.nuvio.app.core.ui.NativeToolbarActionsEffect
 import com.nuvio.app.core.ui.NativeToolbarAction
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,12 +18,15 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Settings
 import com.nuvio.app.core.ui.nuvio
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,6 +57,9 @@ import nuvio.composeapp.generated.resources.compose_settings_page_root
 import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
 import nuvio.composeapp.generated.resources.downloads_delete_message
 import nuvio.composeapp.generated.resources.downloads_delete_title
+import nuvio.composeapp.generated.resources.downloads_delete_selected_title
+import nuvio.composeapp.generated.resources.downloads_select_episodes
+import nuvio.composeapp.generated.resources.downloads_selected_count
 import nuvio.composeapp.generated.resources.downloads_empty_message
 import nuvio.composeapp.generated.resources.downloads_empty_title
 import nuvio.composeapp.generated.resources.downloads_episodes
@@ -101,6 +108,9 @@ fun DownloadsScreen(
     var selectedShowId by rememberSaveable(initialShowId) { mutableStateOf(initialShowId) }
     var actionsItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectionMode by remember(selectedShowId) { mutableStateOf(false) }
+    val selectedEpisodeIds = remember(selectedShowId) { mutableStateListOf<String>() }
+    var bulkDeleteVisible by remember { mutableStateOf(false) }
     var sourcePickerTarget by remember { mutableStateOf<DownloadSourcePickerTarget?>(null) }
     val preparations by BatchDownloadQueuer.preparations.collectAsStateWithLifecycle()
     val speeds = rememberDownloadSpeeds(uiState.items)
@@ -195,6 +205,18 @@ fun DownloadsScreen(
                 watchStatusOf = watchStatusOf,
                 onPlay = onOpenDownload,
                 onOpenActions = onOpenActions,
+                selectionMode = selectionMode,
+                selectedCount = selectedEpisodeIds.size,
+                isSelected = { id -> selectedEpisodeIds.contains(id) },
+                onToggleSelect = { id ->
+                    if (selectedEpisodeIds.contains(id)) selectedEpisodeIds.remove(id) else selectedEpisodeIds.add(id)
+                },
+                onEnterSelection = { selectionMode = true },
+                onExitSelection = {
+                    selectionMode = false
+                    selectedEpisodeIds.clear()
+                },
+                onRequestDelete = { if (selectedEpisodeIds.isNotEmpty()) bulkDeleteVisible = true },
             )
         }
     }
@@ -225,6 +247,97 @@ fun DownloadsScreen(
             },
             onDismiss = { deleteItemId = null },
         )
+    }
+
+    if (bulkDeleteVisible) {
+        val ids = selectedEpisodeIds.toList()
+        NuvioStatusModal(
+            title = stringResource(Res.string.downloads_delete_selected_title, ids.size),
+            message = stringResource(Res.string.action_delete_confirm_message),
+            isVisible = true,
+            destructive = true,
+            confirmText = stringResource(Res.string.action_delete),
+            dismissText = stringResource(Res.string.action_cancel),
+            onConfirm = {
+                DownloadsRepository.cancelDownloads(ids)
+                bulkDeleteVisible = false
+                selectionMode = false
+                selectedEpisodeIds.clear()
+            },
+            onDismiss = { bulkDeleteVisible = false },
+        )
+    }
+}
+
+@Composable
+private fun SelectionBar(
+    selectionMode: Boolean,
+    selectedCount: Int,
+    onEnterSelection: () -> Unit,
+    onExitSelection: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    if (selectionMode) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            TextButton(onClick = onExitSelection) {
+                Text(text = stringResource(Res.string.action_cancel))
+            }
+            Text(
+                text = stringResource(Res.string.downloads_selected_count, selectedCount),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.nuvio.colors.textMuted,
+            )
+            TextButton(onClick = onRequestDelete, enabled = selectedCount > 0) {
+                Text(
+                    text = stringResource(Res.string.action_delete),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onEnterSelection) {
+                Text(text = stringResource(Res.string.downloads_select_episodes))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectableEpisodeRow(
+    item: DownloadItem,
+    selected: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Checkbox(checked = selected, onCheckedChange = { onToggle() })
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.episodeDisplayTitle(),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.nuvio.colors.textPrimary,
+                maxLines = 1,
+            )
+            Text(
+                text = formatBytes(item.sizeOnDiskBytes),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.nuvio.colors.textMuted,
+            )
+        }
     }
 }
 
@@ -347,6 +460,13 @@ private fun LazyListScope.downloadsShowContent(
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     onPlay: (DownloadItem) -> Unit,
     onOpenActions: (DownloadItem) -> Unit,
+    selectionMode: Boolean,
+    selectedCount: Int,
+    isSelected: (String) -> Boolean,
+    onToggleSelect: (String) -> Unit,
+    onEnterSelection: () -> Unit,
+    onExitSelection: () -> Unit,
+    onRequestDelete: () -> Unit,
 ) {
     if (episodes.isEmpty()) {
         item(key = "empty") {
@@ -363,6 +483,16 @@ private fun LazyListScope.downloadsShowContent(
                 formatBytes(episodes.sumOf { it.sizeOnDiskBytes }),
                 stringResource(Res.string.downloads_watched_count, watchedCount).takeIf { watchedCount > 0 },
             ),
+        )
+    }
+
+    item(key = "selection_bar") {
+        SelectionBar(
+            selectionMode = selectionMode,
+            selectedCount = selectedCount,
+            onEnterSelection = onEnterSelection,
+            onExitSelection = onExitSelection,
+            onRequestDelete = onRequestDelete,
         )
     }
 
@@ -385,7 +515,13 @@ private fun LazyListScope.downloadsShowContent(
                 )
             }
             items(items = seasonEpisodes, key = { it.id }) { item ->
-                if (item.status == DownloadStatus.Completed) {
+                if (selectionMode) {
+                    SelectableEpisodeRow(
+                        item = item,
+                        selected = isSelected(item.id),
+                        onToggle = { onToggleSelect(item.id) },
+                    )
+                } else if (item.status == DownloadStatus.Completed) {
                     DownloadedEpisodeRow(
                         item = item,
                         watchStatus = watchStatusOf(item),

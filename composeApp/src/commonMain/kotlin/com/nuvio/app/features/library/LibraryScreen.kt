@@ -217,6 +217,7 @@ fun LibraryScreen(
     onPreviewLongClick: ((MetaPreview) -> Unit)? = null,
     onDownloadsClick: (() -> Unit)? = null,
     onOpenDownload: ((DownloadItem) -> Unit)? = null,
+    onOpenDownloadedShow: ((showId: String, title: String) -> Unit)? = null,
 ) {
     val uiState by remember {
         LibraryRepository.ensureLoaded()
@@ -695,8 +696,8 @@ fun LibraryScreen(
 
             val effectivePosterClick: ((LibraryItem) -> Unit)? = if (sourceMode == LibraryViewMode.Downloaded) {
                 { item ->
-                    if (item.isSeries) {
-                        onPosterClick?.invoke(item)
+                    if (item.isSeries && onOpenDownloadedShow != null) {
+                        onOpenDownloadedShow(item.id, item.name)
                     } else {
                         onPosterClick?.invoke(item)
                     }
