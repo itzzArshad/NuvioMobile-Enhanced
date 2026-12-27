@@ -15,10 +15,10 @@ on:
         description: "GitHub Mac: macos-26-intel has the most memory; xcode-27 has Xcode 27.1."
         required: false
         type: choice
-        default: macos-26-intel
+        default: macos-26
         options:
-          - macos-26-intel
           - macos-26
+          - macos-26-intel
           - xcode-27
       disable_phases:
         description: "iOS Release: Kotlin/Native phases to skip."
