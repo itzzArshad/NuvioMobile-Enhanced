@@ -7,6 +7,7 @@ import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.runCatchingUnlessCancelled
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,7 +47,10 @@ internal data class DownloadPreparation(
  * to direct ones, then enqueues each item, in the background.
  */
 internal object BatchDownloadQueuer {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate +
+            CoroutineExceptionHandler { _, e -> InAppLogger.warn("Downloads/Batch", "Queue job failed: ${e.message}") },
+    )
 
     /** Parent of every running queue job; replaced when queued work must stop. */
     private var queueJob = SupervisorJob()

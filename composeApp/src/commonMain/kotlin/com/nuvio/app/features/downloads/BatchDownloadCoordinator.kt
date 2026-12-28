@@ -15,6 +15,8 @@ import com.nuvio.app.features.streams.runCatchingUnlessCancelled
 import com.nuvio.app.features.watched.releasedEpisodesForSeason
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
+import com.nuvio.app.core.logging.InAppLogger
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -170,7 +172,10 @@ object BatchDownloadCoordinator {
     private const val SOURCE_LOAD_PARALLELISM = 2
     private const val SOURCE_LOAD_TIMEOUT_MS = 30_000L
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate +
+            CoroutineExceptionHandler { _, e -> InAppLogger.warn("Downloads/Batch", "Source planning failed: ${e.message}") },
+    )
 
     private val _activePlan = MutableStateFlow<BatchDownloadPlan?>(null)
     val activePlan: StateFlow<BatchDownloadPlan?> = _activePlan.asStateFlow()

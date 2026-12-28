@@ -18,6 +18,7 @@ import com.nuvio.app.features.plugins.pluginContentId
 import com.nuvio.app.features.servers.ServerStreamSource
 import com.nuvio.app.features.servers.ServerStreams
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -294,7 +295,12 @@ internal object StreamSourceLoader {
 
         val results = Channel<Pair<Int, AddonStreamGroup>>(Channel.UNLIMITED)
         val arrivedByIndex = mutableMapOf<Int, AddonStreamGroup>()
-        val loadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        // A CoroutineExceptionHandler stops a stray failure in one source's parsing (e.g. a
+        // Kotlin/Native "Worker is already terminated" during dispatch) from aborting the app.
+        val loadScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default +
+                CoroutineExceptionHandler { _, e -> log.w(e) { "Source load failed: ${e.message}" } },
+        )
         try {
             sources.forEachIndexed { index, source ->
                 loadScope.launch {

@@ -17,12 +17,12 @@ internal actual object DownloadsLiveStatusPlatform {
     private var lastPayload: String? = null
 
     actual fun onItemsChanged(items: List<DownloadItem>) {
+        // Only show the Live Activity while something is actually transferring (or about to).
+        // Completed, Paused and Failed downloads must not leave a stale progress bar behind.
         val primary = items
             .filter { item ->
                 item.status == DownloadStatus.Downloading ||
-                    item.status == DownloadStatus.Queued ||
-                    item.status == DownloadStatus.Paused ||
-                    item.status == DownloadStatus.Failed
+                    item.status == DownloadStatus.Queued
             }
             .sortedWith(
                 compareBy<DownloadItem> { statusPriority(it.status) }

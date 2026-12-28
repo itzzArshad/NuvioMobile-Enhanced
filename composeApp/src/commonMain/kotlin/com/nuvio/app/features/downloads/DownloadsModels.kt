@@ -49,7 +49,7 @@ enum class DownloadConcurrencyLimit(
     val defaultValue: Int,
 ) {
     TotalDownloads("max_download_concurrency", 3),
-    EpisodesPerShow("max_series_episode_concurrency", 1),
+    EpisodesPerShow("max_series_episode_concurrency", 3),
     ConcurrentShows("max_concurrent_shows", 1);
 
     fun clamp(value: Int): Int = value.coerceIn(1, MAX_VALUE)

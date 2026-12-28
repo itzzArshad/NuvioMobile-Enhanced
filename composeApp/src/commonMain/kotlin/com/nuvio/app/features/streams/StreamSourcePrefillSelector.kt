@@ -28,7 +28,10 @@ internal object StreamSourcePrefillSelector {
     private const val MIN_VALID_FILE_SIZE_BYTES = 10_000_000L
     private const val MAX_VALID_FILE_SIZE_BYTES = 250_000_000_000L
 
-    private val smallestFirst = compareBy<Candidate> { it.size == null }
+    // Prefer a direct, ready-to-download URL over a debrid link that must still resolve (and may
+    // come back blank); then a known size, then the smallest, keeping input order on ties.
+    private val smallestFirst = compareByDescending<Candidate> { it.isDirect }
+        .thenBy { it.size == null }
         .thenBy { it.size ?: Long.MAX_VALUE }
         .thenBy { it.index }
 
@@ -45,6 +48,7 @@ internal object StreamSourcePrefillSelector {
                     stream = stream,
                     facts = DebridStreamMetadata.facts(stream, DebridStreamPreferences()),
                     size = sizeBytes(stream),
+                    isDirect = isDownloadableDirectUrl(stream.playableDirectUrl),
                 )
             }
 
@@ -67,6 +71,7 @@ internal object StreamSourcePrefillSelector {
         val stream: StreamItem,
         val facts: DebridStreamFacts,
         val size: Long?,
+        val isDirect: Boolean,
     ) {
         val resolution: Int get() = facts.resolution.value
     }

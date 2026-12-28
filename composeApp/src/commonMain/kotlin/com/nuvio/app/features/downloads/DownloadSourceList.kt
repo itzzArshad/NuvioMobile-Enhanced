@@ -97,6 +97,16 @@ private fun DownloadSourceRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                val provider = stream.sourceName?.takeIf { it.isNotBlank() } ?: stream.addonName
+                if (provider.isNotBlank()) {
+                    Text(
+                        text = provider,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     text = summary.releaseName
                         ?: stream.name?.takeIf { it.isNotBlank() }
