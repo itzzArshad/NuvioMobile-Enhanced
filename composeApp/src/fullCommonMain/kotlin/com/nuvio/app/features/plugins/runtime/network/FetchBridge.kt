@@ -2,7 +2,6 @@ package com.nuvio.app.features.plugins.runtime.network
 
 import co.touchlab.kermit.Logger
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.binding.function
 import com.nuvio.app.core.logging.InAppLogger
 import com.dokar.quickjs.binding.asyncFunction
 import com.nuvio.app.core.build.appUserAgent
@@ -10,7 +9,10 @@ import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.plugins.runtime.host.HostModule
 import com.nuvio.app.features.plugins.runtime.PLUGIN_TIMEOUT_MS
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import kotlin.time.TimeMark
 import kotlinx.serialization.json.Json
@@ -22,6 +24,8 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 private const val MAX_FETCH_HEADER_VALUE_CHARS = 8 * 1024
+/** Requests one plugin may have in flight at once, as browsers limit them per host. */
+private const val MAX_CONCURRENT_FETCHES = 6
 private const val NUL_CHAR = '\u0000'
 private const val FETCH_TRUNCATION_SUFFIX = "\n...[truncated]"
 
@@ -30,9 +34,13 @@ internal class FetchBridge(
 ) : HostModule {
     private val log = Logger.withTag("PluginRuntime")
     private val json = Json { ignoreUnknownKeys = true }
+    private val fetchSlots = Semaphore(MAX_CONCURRENT_FETCHES)
 
     override fun register(runtime: QuickJs) {
-        runtime.function("__native_fetch") { args ->
+        // Suspends rather than using runBlocking: each plugin runs on its own short-lived thread, and
+        // on iOS a network callback waking runBlocking's event loop after that thread has exited
+        // throws "Worker is already terminated", which kills the app.
+        runtime.asyncFunction("__native_fetch") { args: Array<Any?> ->
             val url = args.getOrNull(0)?.toString() ?: ""
             val method = args.getOrNull(1)?.toString() ?: "GET"
             val headersJson = args.getOrNull(2)?.toString() ?: "{}"
@@ -40,8 +48,12 @@ internal class FetchBridge(
             val body = args.getOrNull(4)?.toString() ?: ""
             val followRedirects = args.getOrNull(5) as? Boolean ?: true
             try {
-                performNativeFetch(url, method, headersJson, bodyKind, body, followRedirects)
+                fetchSlots.withPermit {
+                    performNativeFetch(url, method, headersJson, bodyKind, body, followRedirects)
+                }
             } catch (t: Throwable) {
+                // A fetch timeout is reported to the plugin; the plugin itself being stopped is not.
+                currentCoroutineContext().ensureActive()
                 log.e(t) { "Fetch bridge error for $method $url" }
                 InAppLogger.error(
                     "PluginRuntime/Fetch",
@@ -62,7 +74,7 @@ internal class FetchBridge(
         }
     }
 
-    private fun performNativeFetch(
+    private suspend fun performNativeFetch(
         url: String,
         method: String,
         headersJson: String,
@@ -86,17 +98,15 @@ internal class FetchBridge(
         if (remainingMs != null && remainingMs <= 0L) {
             error("Scraper time limit reached")
         }
-        val response = runBlocking {
-            withTimeout(remainingMs ?: PLUGIN_TIMEOUT_MS) {
-                httpRequestRaw(
-                    method = method,
-                    url = url,
-                    headers = headers,
-                    body = if (bodyKind == "text") body else "",
-                    followRedirects = followRedirects,
-                    bodyBytes = decodeBinaryBody(bodyKind, body),
-                )
-            }
+        val response = withTimeout(remainingMs ?: PLUGIN_TIMEOUT_MS) {
+            httpRequestRaw(
+                method = method,
+                url = url,
+                headers = headers,
+                body = if (bodyKind == "text") body else "",
+                followRedirects = followRedirects,
+                bodyBytes = decodeBinaryBody(bodyKind, body),
+            )
         }
 
         val responseLogMessage = "$method ${InAppLogger.redactUrl(url)} -> ${response.status} ${response.statusText} " +
