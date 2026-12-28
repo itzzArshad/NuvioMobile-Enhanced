@@ -134,6 +134,13 @@ internal fun AppGate(
         AvatarRepository.fetchAvatars()
     }
 
+    // Warm the shared string cache once at startup so background/parse code never resolves a
+    // string via runBlocking { getString } on a worker thread. That native race ("Worker is
+    // already terminated") was aborting the app during concurrent source selection / parsing.
+    LaunchedEffect(Unit) {
+        com.nuvio.app.core.i18n.ensureBlockingStringsWarmed()
+    }
+
     val authState by AuthRepository.state.collectAsStateWithLifecycle()
     val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
     val profileAvatars by AvatarRepository.avatars.collectAsStateWithLifecycle()

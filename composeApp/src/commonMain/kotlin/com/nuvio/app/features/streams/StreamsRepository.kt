@@ -4,6 +4,7 @@ import com.nuvio.app.features.cloud.CloudStreamSource
 import nuvio.composeapp.generated.resources.cloud_stream_source
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.i18n.blockingString
+import com.nuvio.app.core.i18n.ensureBlockingStringsWarmed
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.addons.AddonRepository
@@ -50,6 +51,11 @@ object StreamsRepository {
     private var deferredBadges: DeferredStreamBadges? = null
 
     init {
+        // Resolve the string resources used on the concurrent provider fan-out ONCE, up front,
+        // so the fetch path below never calls runBlocking { getString } on a Dispatchers.Default
+        // worker. That runBlocking race ("Worker is already terminated") was aborting the app
+        // during source selection.
+        scope.launch { ensureBlockingStringsWarmed() }
         // A release that just failed for good, or played, is relabelled and moved in the list on screen.
         scope.launch {
             UsenetPlayback.outcomeChanges.drop(1).collect {
@@ -348,6 +354,9 @@ object StreamsRepository {
         deferredBadges = badges
 
         activeJob = scope.launch {
+            // Guarantee the shared string cache is populated before any provider runs concurrently,
+            // so none of them hits runBlocking { getString } on a worker that may be torn down.
+            ensureBlockingStringsWarmed()
             val pluginRemainingByAddonId = pluginProviderGroups
                 .associate { it.addonId to it.scrapers.size }
                 .toMutableMap()
