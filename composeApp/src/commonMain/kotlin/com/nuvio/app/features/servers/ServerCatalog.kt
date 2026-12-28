@@ -16,6 +16,7 @@ import nuvio.composeapp.generated.resources.media_series
 import nuvio.composeapp.generated.resources.servers_resume_row
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
+import com.nuvio.app.core.i18n.blockingString
 
 internal const val SERVER_CATALOG_PAGE_SIZE = 50
 private const val SERVER_SEARCH_LIMIT = 30
@@ -100,7 +101,7 @@ internal object ServerCatalog {
                 ServerRepository.provider(connection)?.supports(ServerCapability.USER_STATE_READ) == true
         }
         if (connections.isEmpty()) return emptyList()
-        val rowName = runBlocking { getString(Res.string.servers_resume_row) }
+        val rowName = blockingString(Res.string.servers_resume_row)
         return connections.map { connection ->
             val title = "${connection.name} · $rowName"
             HomeCatalogDefinition(

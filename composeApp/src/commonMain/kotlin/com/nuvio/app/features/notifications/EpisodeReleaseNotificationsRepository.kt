@@ -1,5 +1,6 @@
 package com.nuvio.app.features.notifications
 
+import com.nuvio.app.core.i18n.blockingString
 import com.nuvio.app.core.memory.PlaybackActivity
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.deeplink.buildMetaDeepLinkUrl
@@ -311,7 +312,7 @@ object EpisodeReleaseNotificationsRepository {
             permissionGranted = granted,
             testTargetTitle = currentTestTarget()?.name,
             errorMessage = when {
-                _uiState.value.isEnabled && !granted -> runBlocking { getString(Res.string.settings_notifications_permission_disabled) }
+                _uiState.value.isEnabled && !granted -> blockingString(Res.string.settings_notifications_permission_disabled)
                 else -> _uiState.value.errorMessage
             },
         )
@@ -379,7 +380,7 @@ object EpisodeReleaseNotificationsRepository {
                     scheduledCount = 0,
                     testTargetTitle = currentTestTarget()?.name,
                     errorMessage = if (_uiState.value.isEnabled && !permissionGranted) {
-                        runBlocking { getString(Res.string.settings_notifications_permission_disabled) }
+                        blockingString(Res.string.settings_notifications_permission_disabled)
                     } else {
                         null
                     },

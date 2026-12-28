@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.getString
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.StringResource
+import com.nuvio.app.core.i18n.blockingString
 
 internal fun MdbListAuthError.messageResource(): StringResource = when (this) {
     MdbListAuthError.MISSING_CLIENT_ID -> Res.string.settings_mdblist_missing_credentials
@@ -29,5 +30,5 @@ internal fun Throwable.localizedMdbListMessage(): String = mdbListMessageResourc
 internal fun MdbListSyncError.localizedMdbListMessage(): String = messageResource().localizedMdbListMessage()
 
 private fun StringResource.localizedMdbListMessage(): String =
-    runCatching { runBlocking { getString(this@localizedMdbListMessage) } }
+    runCatching { blockingString(this@localizedMdbListMessage) }
         .getOrDefault("Could not sync with MDBList. Please try again.")

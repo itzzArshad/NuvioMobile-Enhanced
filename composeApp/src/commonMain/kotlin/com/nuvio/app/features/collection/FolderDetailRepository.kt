@@ -9,6 +9,7 @@ import com.nuvio.app.features.catalog.fetchCatalogPage
 import com.nuvio.app.features.catalog.mergeCatalogItems
 import com.nuvio.app.features.catalog.nextCatalogPaginationState
 import com.nuvio.app.features.catalog.supportsPagination
+import com.nuvio.app.core.i18n.blockingString
 import com.nuvio.app.core.poster.withCustomPosterUrls
 import com.nuvio.app.core.i18n.localizedMediaTypeLabel
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
@@ -141,7 +142,7 @@ object FolderDetailRepository {
             if (showAll) {
                 add(
                     FolderTab(
-                        label = runBlocking { getString(Res.string.collections_tab_all) },
+                        label = blockingString(Res.string.collections_tab_all),
                         isAllTab = true,
                         isLoading = true,
                     ),
@@ -205,7 +206,7 @@ object FolderDetailRepository {
                                 genre = catalogSource.genre,
                                 showCatalogType = showCatalogType,
                                 withType = { name, type ->
-                                    runBlocking { getString(Res.string.home_catalog_default_title, name, type) }
+                                    blockingString(Res.string.home_catalog_default_title, name, type)
                                 },
                             ),
                             typeLabel = typeLabel,

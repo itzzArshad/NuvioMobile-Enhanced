@@ -34,6 +34,7 @@ import nuvio.composeapp.generated.resources.collections_import_error_trakt_list_
 import org.jetbrains.compose.resources.getString
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
+import com.nuvio.app.core.i18n.blockingString
 
 object CollectionRepository {
     private val log = Logger.withTag("CollectionRepository")
@@ -156,7 +157,7 @@ object CollectionRepository {
         if (jsonString.isBlank()) {
             return ValidationResult(
                 valid = false,
-                error = runBlocking { getString(Res.string.collections_import_error_empty_json) },
+                error = blockingString(Res.string.collections_import_error_empty_json),
             )
         }
         return try {

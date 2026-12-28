@@ -1,6 +1,7 @@
 package com.nuvio.app.features.downloads
 
 import com.nuvio.app.features.details.MetaDetails
+import com.nuvio.app.core.i18n.blockingString
 import com.nuvio.app.core.sync.AppForegroundMonitor
 import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.features.p2p.P2pSettingsRepository
@@ -660,7 +661,7 @@ object DownloadsRepository {
                         } else {
                             current.copy(
                                 status = DownloadStatus.Failed,
-                                errorMessage = message.ifBlank { runBlocking { getString(Res.string.download_failed) } },
+                                errorMessage = message.ifBlank { blockingString(Res.string.download_failed) },
                                 updatedAtEpochMs = DownloadsClock.nowEpochMs(),
                             )
                         }

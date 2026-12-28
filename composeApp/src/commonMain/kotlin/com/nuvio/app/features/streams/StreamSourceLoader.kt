@@ -2,6 +2,7 @@ package com.nuvio.app.features.streams
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.i18n.ensureBlockingStringsWarmed
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.buildAddonResourceUrl
@@ -260,6 +261,7 @@ internal object StreamSourceLoader {
         includeAddon: (addonName: String) -> Boolean = { true },
         includePlugin: (scraperName: String) -> Boolean = { true },
     ): List<StreamItem> {
+        ensureBlockingStringsWarmed()
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()
         val debridSettings = DebridSettingsRepository.snapshot()
         fun present(group: AddonStreamGroup) = presentStreamGroup(group, streamBadgeRules, debridSettings)

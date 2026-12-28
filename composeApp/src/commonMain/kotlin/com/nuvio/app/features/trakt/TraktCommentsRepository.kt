@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
+import com.nuvio.app.core.i18n.blockingString
 
 private const val COMMENTS_SORT = "likes"
 private const val COMMENTS_LIMIT = 100
@@ -228,7 +229,7 @@ private fun toReviewModel(dto: TraktCommentDto): TraktCommentReview {
     val authorDisplayName = dto.user?.name
         ?.takeIf { it.isNotBlank() }
         ?: dto.user?.username?.takeIf { it.isNotBlank() }
-        ?: runBlocking { getString(Res.string.trakt_user_fallback) }
+        ?: blockingString(Res.string.trakt_user_fallback)
 
     return TraktCommentReview(
         id = dto.id,

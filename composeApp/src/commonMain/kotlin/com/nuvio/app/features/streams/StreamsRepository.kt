@@ -3,6 +3,7 @@ package com.nuvio.app.features.streams
 import com.nuvio.app.features.cloud.CloudStreamSource
 import nuvio.composeapp.generated.resources.cloud_stream_source
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.i18n.blockingString
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.addons.AddonRepository
@@ -178,7 +179,7 @@ object StreamsRepository {
         }
 
         val downloadedGroup = findDownloadedStreamGroup(type, videoId, parentMetaId, season, episode)
-        val cloudGroup = CloudStreamSource.group(type, videoId, parentMetaId, season, episode, runBlocking { getString(Res.string.cloud_stream_source) })
+        val cloudGroup = CloudStreamSource.group(type, videoId, parentMetaId, season, episode, blockingString(Res.string.cloud_stream_source))
         if (cloudGroup != null && CloudStreamSource.isFocused(videoId, parentMetaId)) {
             val single = cloudGroup.streams.singleOrNull()
             _uiState.value = StreamsUiState(
@@ -776,7 +777,7 @@ object StreamsRepository {
             description = streamSubtitle,
             url = localUri,
             // StreamDestination forwards this name to the player as its provider label.
-            addonName = runBlocking { getString(Res.string.provider_downloaded) },
+            addonName = blockingString(Res.string.provider_downloaded),
             addonId = DOWNLOADED_ADDON_ID,
             streamType = type,
             behaviorHints = StreamBehaviorHints(

@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.streams_plugin_repository_fallback
 import org.jetbrains.compose.resources.getString
+import com.nuvio.app.core.i18n.blockingString
 
 internal data class InstalledStreamAddonTarget(
     val addonName: String,
@@ -154,7 +155,7 @@ private fun String.fallbackRepositoryLabel(): String {
     val host = withoutManifest.substringAfter("://", withoutManifest).substringBefore('/')
     return host.ifBlank {
         withoutManifest.substringAfterLast('/').ifBlank {
-            runBlocking { getString(Res.string.streams_plugin_repository_fallback) }
+            blockingString(Res.string.streams_plugin_repository_fallback)
         }
     }
 }

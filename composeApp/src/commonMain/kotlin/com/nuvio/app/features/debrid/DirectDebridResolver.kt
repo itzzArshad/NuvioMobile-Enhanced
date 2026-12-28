@@ -21,6 +21,7 @@ import nuvio.composeapp.generated.resources.debrid_not_cached
 import nuvio.composeapp.generated.resources.debrid_resolve_failed
 import nuvio.composeapp.generated.resources.debrid_stream_stale
 import org.jetbrains.compose.resources.getString
+import com.nuvio.app.core.i18n.blockingString
 
 object DirectDebridPlaybackResolver {
     private val localAddonStreamResolver = LocalDebridAddonStreamResolver()
@@ -202,10 +203,10 @@ sealed class DirectDebridResolveResult {
 fun DirectDebridPlayableResult.toastMessage(): String? =
     when (this) {
         is DirectDebridPlayableResult.Success -> null
-        DirectDebridPlayableResult.MissingApiKey -> runBlocking { getString(Res.string.debrid_missing_api_key) }
-        DirectDebridPlayableResult.NotCached -> runBlocking { getString(Res.string.debrid_not_cached) }
-        DirectDebridPlayableResult.Stale -> runBlocking { getString(Res.string.debrid_stream_stale) }
-        DirectDebridPlayableResult.Error -> runBlocking { getString(Res.string.debrid_resolve_failed) }
+        DirectDebridPlayableResult.MissingApiKey -> blockingString(Res.string.debrid_missing_api_key)
+        DirectDebridPlayableResult.NotCached -> blockingString(Res.string.debrid_not_cached)
+        DirectDebridPlayableResult.Stale -> blockingString(Res.string.debrid_stream_stale)
+        DirectDebridPlayableResult.Error -> blockingString(Res.string.debrid_resolve_failed)
     }
 
 private class LocalDebridAddonStreamResolver(

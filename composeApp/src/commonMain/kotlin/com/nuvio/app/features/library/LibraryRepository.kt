@@ -3,6 +3,7 @@ package com.nuvio.app.features.library
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.i18n.blockingString
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.addons.ADDON_LIBRARY_RESOURCE
 import com.nuvio.app.features.addons.AddonEventDispatcher
@@ -822,5 +823,5 @@ internal fun libraryMembershipWithRemovedList(
     }
 
 internal fun localizedStringOrDefault(resource: StringResource, fallback: String): String =
-    runCatching { runBlocking { getString(resource) } }
+    runCatching { blockingString(resource) }
         .getOrDefault(fallback)

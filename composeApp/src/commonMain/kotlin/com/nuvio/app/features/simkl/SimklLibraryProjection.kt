@@ -17,6 +17,7 @@ import nuvio.composeapp.generated.resources.library_status_plan_to_watch
 import nuvio.composeapp.generated.resources.library_status_watching
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
+import com.nuvio.app.core.i18n.blockingString
 
 internal const val SIMKL_STATUS_SELECTION_GROUP = "simkl:status"
 
@@ -31,7 +32,7 @@ internal data class SimklLibraryStatusDefinition(
 )
 
 internal fun SimklLibraryStatusDefinition.localizedTitle(): String =
-    runCatching { runBlocking { getString(titleResource) } }.getOrDefault(title)
+    runCatching { blockingString(titleResource) }.getOrDefault(title)
 
 internal data class SimklLibraryProjection(
     val items: List<LibraryItem>,

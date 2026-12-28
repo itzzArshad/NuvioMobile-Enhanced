@@ -41,6 +41,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.nuvio.app.core.i18n.blockingString
 
 private const val BASE_URL = "https://api.trakt.tv"
 private const val WATCHLIST_KEY = "trakt:watchlist"
@@ -1034,7 +1035,7 @@ object TraktLibraryRepository {
         return addCount > 0 || existingCount > 0
     }
 
-    private fun localizedString(resource: StringResource): String = runBlocking { getString(resource) }
+    private fun localizedString(resource: StringResource): String = blockingString(resource)
 
     private fun errorMessageForStatus(status: Int, defaultMessage: String): String =
         when (status) {
