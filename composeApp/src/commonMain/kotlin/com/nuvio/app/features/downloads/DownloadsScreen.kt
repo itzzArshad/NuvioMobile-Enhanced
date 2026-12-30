@@ -26,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioActionLabel
 import com.nuvio.app.core.ui.NuvioScreen
@@ -58,6 +58,8 @@ import nuvio.composeapp.generated.resources.compose_settings_root_downloads_titl
 import nuvio.composeapp.generated.resources.downloads_delete_message
 import nuvio.composeapp.generated.resources.downloads_delete_title
 import nuvio.composeapp.generated.resources.downloads_delete_selected_title
+import nuvio.composeapp.generated.resources.downloads_deselect_all
+import nuvio.composeapp.generated.resources.downloads_select_all
 import nuvio.composeapp.generated.resources.downloads_select_episodes
 import nuvio.composeapp.generated.resources.downloads_selected_count
 import nuvio.composeapp.generated.resources.downloads_empty_message
@@ -109,8 +111,33 @@ fun DownloadsScreen(
     var actionsItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectionMode by remember(selectedShowId) { mutableStateOf(false) }
-    val selectedEpisodeIds = remember(selectedShowId) { mutableStateListOf<String>() }
+    var selectedEpisodeIds by remember(selectedShowId) { mutableStateOf(emptySet<String>()) }
     var bulkDeleteVisible by remember { mutableStateOf(false) }
+    // Only what the page offers for selection: on the main page a download that finishes meanwhile
+    // moves to Downloaded, and must not be deleted with the rest.
+    val selectableIds = remember(selectedShowId, uiState.items) {
+        uiState.items.selectableDownloadIds(selectedShowId)
+    }
+    LaunchedEffect(selectableIds) {
+        selectedEpisodeIds = selectedEpisodeIds intersect selectableIds
+        if (selectableIds.isEmpty()) selectionMode = false
+    }
+    val onToggleSelect: (Collection<String>) -> Unit = { ids ->
+        selectedEpisodeIds = selectedEpisodeIds.toggleAll(ids)
+    }
+    val onExitSelection: () -> Unit = {
+        selectionMode = false
+        selectedEpisodeIds = emptySet()
+    }
+    val selectionBar: @Composable () -> Unit = {
+        SelectionBar(
+            selectedCount = selectedEpisodeIds.size,
+            allSelected = selectedEpisodeIds.size == selectableIds.size,
+            onToggleAll = { onToggleSelect(selectableIds) },
+            onExitSelection = onExitSelection,
+            onRequestDelete = { if (selectedEpisodeIds.isNotEmpty()) bulkDeleteVisible = true },
+        )
+    }
     var sourcePickerTarget by remember { mutableStateOf<DownloadSourcePickerTarget?>(null) }
     val preparations by BatchDownloadQueuer.preparations.collectAsStateWithLifecycle()
     val speeds = rememberDownloadSpeeds(uiState.items)
@@ -148,6 +175,7 @@ fun DownloadsScreen(
     PlatformBackHandler(enabled = selectedShowId != null && onBackFromShow == null) {
         selectedShowId = null
     }
+    PlatformBackHandler(enabled = selectionMode, onBack = onExitSelection)
 
     NuvioScreen {
         stickyHeader {
@@ -194,6 +222,11 @@ fun DownloadsScreen(
                     onNavigateToShow?.invoke(item.parentMetaId, item.title) ?: run { selectedShowId = item.parentMetaId }
                 },
                 onOpenActions = onOpenActions,
+                selectionMode = selectionMode,
+                selectionBar = selectionBar,
+                isSelected = { id -> selectedEpisodeIds.contains(id) },
+                onToggleSelect = onToggleSelect,
+                onEnterSelection = { selectionMode = true },
             )
         } else {
             downloadsShowContent(
@@ -206,17 +239,10 @@ fun DownloadsScreen(
                 onPlay = onOpenDownload,
                 onOpenActions = onOpenActions,
                 selectionMode = selectionMode,
-                selectedCount = selectedEpisodeIds.size,
+                selectionBar = selectionBar,
                 isSelected = { id -> selectedEpisodeIds.contains(id) },
-                onToggleSelect = { id ->
-                    if (selectedEpisodeIds.contains(id)) selectedEpisodeIds.remove(id) else selectedEpisodeIds.add(id)
-                },
+                onToggleSelect = { id -> onToggleSelect(listOf(id)) },
                 onEnterSelection = { selectionMode = true },
-                onExitSelection = {
-                    selectionMode = false
-                    selectedEpisodeIds.clear()
-                },
-                onRequestDelete = { if (selectedEpisodeIds.isNotEmpty()) bulkDeleteVisible = true },
             )
         }
     }
@@ -249,8 +275,8 @@ fun DownloadsScreen(
         )
     }
 
-    if (bulkDeleteVisible) {
-        val ids = selectedEpisodeIds.toList()
+    val ids = selectedEpisodeIds intersect selectableIds
+    if (bulkDeleteVisible && ids.isNotEmpty()) {
         NuvioStatusModal(
             title = stringResource(Res.string.downloads_delete_selected_title, ids.size),
             message = stringResource(Res.string.action_delete_confirm_message),
@@ -261,8 +287,7 @@ fun DownloadsScreen(
             onConfirm = {
                 DownloadsRepository.cancelDownloads(ids)
                 bulkDeleteVisible = false
-                selectionMode = false
-                selectedEpisodeIds.clear()
+                onExitSelection()
             },
             onDismiss = { bulkDeleteVisible = false },
         )
@@ -271,44 +296,92 @@ fun DownloadsScreen(
 
 @Composable
 private fun SelectionBar(
-    selectionMode: Boolean,
     selectedCount: Int,
-    onEnterSelection: () -> Unit,
+    allSelected: Boolean,
+    onToggleAll: () -> Unit,
     onExitSelection: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
-    if (selectionMode) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            TextButton(onClick = onExitSelection) {
-                Text(text = stringResource(Res.string.action_cancel))
-            }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        TextButton(onClick = onExitSelection) {
+            Text(text = stringResource(Res.string.action_cancel))
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = stringResource(Res.string.downloads_selected_count, selectedCount),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.nuvio.colors.textMuted,
             )
-            TextButton(onClick = onRequestDelete, enabled = selectedCount > 0) {
-                Text(
-                    text = stringResource(Res.string.action_delete),
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
+            SelectAllLabel(allSelected = allSelected, onClick = onToggleAll)
         }
-    } else {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            TextButton(onClick = onEnterSelection) {
-                Text(text = stringResource(Res.string.downloads_select_episodes))
-            }
+        TextButton(onClick = onRequestDelete, enabled = selectedCount > 0) {
+            Text(
+                text = stringResource(Res.string.action_delete),
+                color = if (selectedCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.nuvio.colors.textMuted,
+            )
         }
     }
 }
+
+@Composable
+private fun SelectAllLabel(allSelected: Boolean, onClick: () -> Unit) {
+    NuvioActionLabel(
+        text = stringResource(if (allSelected) Res.string.downloads_deselect_all else Res.string.downloads_select_all),
+        onClick = onClick,
+    )
+}
+
+/** Names the show its unfinished episodes belong to, with an action for all of them. */
+@Composable
+private fun ActiveShowHeader(
+    group: ActiveDownloadGroup,
+    selecting: Boolean,
+    allSelected: Boolean,
+    onToggleSelect: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = NuvioTokens.Space.s8),
+        horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = group.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.nuvio.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = pluralStringResource(Res.plurals.downloads_episodes, group.items.size, group.items.size),
+                style = MaterialTheme.nuvioTypeScale.bodySm,
+                color = MaterialTheme.nuvio.colors.textMuted,
+            )
+        }
+        when {
+            group.items.size < 2 -> Unit
+            selecting -> SelectAllLabel(allSelected = allSelected, onClick = onToggleSelect)
+            else -> NuvioActionLabel(
+                text = transferAllText(group.items),
+                onClick = { DownloadsRepository.toggleShowPause(group.parentMetaId) },
+            )
+        }
+    }
+}
+
+/** Pause, resume or retry: what tapping the shared action of [items] does. */
+@Composable
+private fun transferAllText(items: List<DownloadItem>): String = stringResource(
+    when {
+        items.any { it.isActive } -> Res.string.downloads_pause_all
+        items.any { it.status == DownloadStatus.Paused } -> Res.string.downloads_resume_all
+        else -> Res.string.downloads_retry_all
+    },
+)
 
 @Composable
 private fun SelectableEpisodeRow(
@@ -351,6 +424,11 @@ private fun LazyListScope.downloadsRootContent(
     onPlay: (DownloadItem) -> Unit,
     onOpenShow: (DownloadItem) -> Unit,
     onOpenActions: (DownloadItem) -> Unit,
+    selectionMode: Boolean,
+    selectionBar: @Composable () -> Unit,
+    isSelected: (String) -> Boolean,
+    onToggleSelect: (Collection<String>) -> Unit,
+    onEnterSelection: () -> Unit,
 ) {
     val preparingCount = preparations.count { !it.hasFailed }
     if (preparingCount > 0) {
@@ -376,7 +454,8 @@ private fun LazyListScope.downloadsRootContent(
         return
     }
 
-    val activeItems = items.filter { it.status != DownloadStatus.Completed }.sortedWith(activeDownloadOrder)
+    val activeGroups = items.activeDownloadGroups()
+    val activeItems = activeGroups.flatMap { it.items }
     val entries = items.downloadedEntries()
 
     item(key = "summary") {
@@ -391,34 +470,51 @@ private fun LazyListScope.downloadsRootContent(
 
     if (activeItems.isNotEmpty()) {
         item(key = "active_header") {
-            val hasDownloading = activeItems.any { it.isActive }
-            val hasPaused = activeItems.any { it.status == DownloadStatus.Paused }
+            if (selectionMode) {
+                selectionBar()
+                return@item
+            }
+            // With a single show, its own header already offers this for all of its episodes.
+            val showsTransferAll = activeItems.size > 1 && (activeGroups.size > 1 || !activeGroups.first().isShow)
             SectionHeader(
                 title = stringResource(Res.string.downloads_section_active),
-                actionText = when {
-                    activeItems.size < 2 -> null
-                    hasDownloading -> stringResource(Res.string.downloads_pause_all)
-                    hasPaused -> stringResource(Res.string.downloads_resume_all)
-                    else -> stringResource(Res.string.downloads_retry_all)
-                },
+                actionText = if (showsTransferAll) transferAllText(activeItems) else null,
                 onAction = {
-                    if (hasDownloading) {
+                    if (activeItems.any { it.isActive }) {
                         DownloadsRepository.pauseActiveDownloads()
                     } else {
                         DownloadsRepository.resumeOrRetryAllDownloads()
                     }
                 },
+                secondaryActionText = stringResource(Res.string.downloads_select_episodes),
+                onSecondaryAction = onEnterSelection,
             )
         }
-        items(items = activeItems, key = { it.id }) { item ->
-            ActiveDownloadRow(
-                item = item,
-                speedBytesPerSecond = speeds[item.id],
-                inShowPage = false,
-                onToggle = item::toggleTransfer,
-                onChooseSource = { onChooseSource(item) },
-                onOpenActions = { onOpenActions(item) },
-            )
+        activeGroups.forEach { group ->
+            if (group.isShow) {
+                item(key = group.key) {
+                    val ids = group.items.map { it.id }
+                    ActiveShowHeader(
+                        group = group,
+                        selecting = selectionMode,
+                        allSelected = ids.all(isSelected),
+                        onToggleSelect = { onToggleSelect(ids) },
+                    )
+                }
+            }
+            items(items = group.items, key = { it.id }) { item ->
+                ActiveDownloadRow(
+                    item = item,
+                    speedBytesPerSecond = speeds[item.id],
+                    inShowPage = false,
+                    underShowHeader = group.isShow,
+                    selected = if (selectionMode) isSelected(item.id) else null,
+                    onToggleSelect = { onToggleSelect(listOf(item.id)) },
+                    onToggle = item::toggleTransfer,
+                    onChooseSource = { onChooseSource(item) },
+                    onOpenActions = { onOpenActions(item) },
+                )
+            }
         }
     }
 
@@ -461,12 +557,10 @@ private fun LazyListScope.downloadsShowContent(
     onPlay: (DownloadItem) -> Unit,
     onOpenActions: (DownloadItem) -> Unit,
     selectionMode: Boolean,
-    selectedCount: Int,
+    selectionBar: @Composable () -> Unit,
     isSelected: (String) -> Boolean,
     onToggleSelect: (String) -> Unit,
     onEnterSelection: () -> Unit,
-    onExitSelection: () -> Unit,
-    onRequestDelete: () -> Unit,
 ) {
     if (episodes.isEmpty()) {
         item(key = "empty") {
@@ -487,13 +581,13 @@ private fun LazyListScope.downloadsShowContent(
     }
 
     item(key = "selection_bar") {
-        SelectionBar(
-            selectionMode = selectionMode,
-            selectedCount = selectedCount,
-            onEnterSelection = onEnterSelection,
-            onExitSelection = onExitSelection,
-            onRequestDelete = onRequestDelete,
-        )
+        if (selectionMode) {
+            selectionBar()
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                NuvioActionLabel(text = stringResource(Res.string.downloads_select_episodes), onClick = onEnterSelection)
+            }
+        }
     }
 
     episodes
@@ -557,6 +651,8 @@ private fun SectionHeader(
     detail: String? = null,
     actionText: String? = null,
     onAction: () -> Unit = {},
+    secondaryActionText: String? = null,
+    onSecondaryAction: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
@@ -567,7 +663,12 @@ private fun SectionHeader(
     ) {
         NuvioSectionLabel(text = title)
         when {
-            actionText != null -> NuvioActionLabel(text = actionText, onClick = onAction)
+            actionText != null || secondaryActionText != null -> Row(
+                horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s16),
+            ) {
+                secondaryActionText?.let { NuvioActionLabel(text = it, onClick = onSecondaryAction) }
+                actionText?.let { NuvioActionLabel(text = it, onClick = onAction) }
+            }
             detail != null -> Text(
                 text = detail,
                 style = MaterialTheme.nuvioTypeScale.bodySm,
@@ -683,20 +784,6 @@ private fun List<DownloadItem>.downloadedEntries(): List<DownloadedEntry> {
         }
     return (movies + shows).sortedByDescending { it.addedAtEpochMs }
 }
-
-/** What is happening now comes first, then what needs attention, then the queue in its own order. */
-private val activeDownloadOrder: Comparator<DownloadItem> =
-    compareBy<DownloadItem> {
-        when (it.status) {
-            DownloadStatus.Downloading -> 0
-            DownloadStatus.Failed -> 1
-            DownloadStatus.Paused -> 2
-            DownloadStatus.Queued, DownloadStatus.Completed -> 3
-        }
-    }
-        .thenBy { it.createdAtEpochMs }
-        .thenBy { it.seasonNumber ?: 0 }
-        .thenBy { it.episodeNumber ?: 0 }
 
 private fun DownloadItem.toggleTransfer() {
     when (status) {

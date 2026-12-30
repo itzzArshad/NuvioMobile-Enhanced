@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,8 +73,12 @@ internal fun ActiveDownloadRow(
     onToggle: () -> Unit,
     onChooseSource: () -> Unit,
     onOpenActions: () -> Unit,
+    underShowHeader: Boolean = false,
+    selected: Boolean? = null,
+    onToggleSelect: () -> Unit = {},
 ) {
     val tokens = MaterialTheme.nuvio
+    val selecting = selected != null
     val progress by animateFloatAsState(targetValue = item.progressFraction, label = "downloadProgress")
     val torrentStats by DownloadTorrentStatsStore.stats.collectAsState()
     val queuedTorrents by DownloadTorrentStatsStore.queued.collectAsState()
@@ -81,10 +86,14 @@ internal fun ActiveDownloadRow(
         artwork = {
             DownloadThumbnail(imageUrl = item.landscapeArtwork())
         },
-        title = if (inShowPage) item.episodeDisplayTitle() else item.title,
-        subtitle = if (inShowPage) null else item.episodeLabel(),
-        onClick = onOpenActions,
-        onLongClick = onOpenActions,
+        title = when {
+            inShowPage -> item.episodeDisplayTitle()
+            underShowHeader -> item.episodeLabel() ?: item.title
+            else -> item.title
+        },
+        subtitle = if (inShowPage || underShowHeader) null else item.episodeLabel(),
+        onClick = if (selecting) onToggleSelect else onOpenActions,
+        onLongClick = if (selecting) null else onOpenActions,
         footer = {
             if (item.status == DownloadStatus.Failed) {
                 StatusText(
@@ -92,7 +101,9 @@ internal fun ActiveDownloadRow(
                     color = tokens.colors.danger,
                     maxLines = 2,
                 )
-                TextAction(text = stringResource(Res.string.downloads_choose_source), onClick = onChooseSource)
+                if (!selecting) {
+                    TextAction(text = stringResource(Res.string.downloads_choose_source), onClick = onChooseSource)
+                }
             } else {
                 StatusText(text = activeStatusText(item, speedBytesPerSecond))
                 if (item.torrentSource != null && item.status == DownloadStatus.Downloading) {
@@ -107,7 +118,11 @@ internal fun ActiveDownloadRow(
             }
         },
         trailing = {
-            TransferButton(item = item, progress = progress, onClick = onToggle)
+            if (selected != null) {
+                Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+            } else {
+                TransferButton(item = item, progress = progress, onClick = onToggle)
+            }
         },
     )
 }
