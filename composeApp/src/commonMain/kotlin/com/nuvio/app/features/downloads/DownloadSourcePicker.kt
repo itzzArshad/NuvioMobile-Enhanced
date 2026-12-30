@@ -1,11 +1,5 @@
 package com.nuvio.app.features.downloads
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,33 +8,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import com.nuvio.app.core.ui.DialogButton
-import com.nuvio.app.core.ui.DialogButtonStyle
-import com.nuvio.app.core.ui.DialogButtons
-import com.nuvio.app.core.ui.DialogSurface
+import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
+import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.details.findEmbeddedStreams
+import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamSourceLoader
 import com.nuvio.app.features.streams.runCatchingUnlessCancelled
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.action_cancel
-import nuvio.composeapp.generated.resources.action_retry
-import nuvio.composeapp.generated.resources.downloads_choose_source_title
-import nuvio.composeapp.generated.resources.downloads_no_sources
-import org.jetbrains.compose.resources.stringResource
 
 private const val SOURCE_PICKER_TIMEOUT_MS = 30_000L
 
 /** What [DownloadSourcePickerDialog] picks a source for, and what it does with the chosen one. */
 internal class DownloadSourcePickerTarget(
-    val label: String,
+    val heading: DownloadSourceHeading,
     val contentType: String,
     val metaType: String,
     val metaId: String,
@@ -56,7 +41,15 @@ internal fun DownloadItem.isFrom(stream: StreamItem): Boolean =
     providerAddonId == stream.addonId && streamTitle == stream.streamLabel && streamSubtitle == stream.streamSubtitle
 
 internal fun DownloadItem.sourcePickerTarget() = DownloadSourcePickerTarget(
-    label = listOfNotNull(title, episodeCode()).joinToString(" "),
+    heading = DownloadSourceHeading(
+        title = title,
+        logo = logo,
+        background = background ?: poster,
+        season = seasonNumber,
+        episode = episodeNumber,
+        episodeTitle = episodeTitle,
+        episodeThumbnail = episodeThumbnail,
+    ),
     contentType = contentType,
     metaType = parentMetaType,
     metaId = parentMetaId,
@@ -67,8 +60,18 @@ internal fun DownloadItem.sourcePickerTarget() = DownloadSourcePickerTarget(
     download = { DownloadsRepository.replaceSource(this, it) },
 )
 
+internal fun MetaDetails.sourceHeading(video: MetaVideo, target: BatchEpisodeTarget) = DownloadSourceHeading(
+    title = name,
+    logo = logo,
+    background = background ?: poster,
+    season = target.season,
+    episode = target.episode,
+    episodeTitle = video.title,
+    episodeThumbnail = video.thumbnail,
+)
+
 internal fun DownloadPreparation.sourcePickerTarget() = DownloadSourcePickerTarget(
-    label = listOfNotNull(meta.name, item.episode.title.takeUnless { target.isSingleTitle }).joinToString(DownloadTextSeparator),
+    heading = meta.sourceHeading(item.episode, target),
     contentType = meta.type,
     metaType = meta.type,
     metaId = meta.id,
@@ -88,16 +91,24 @@ internal fun DownloadSourcePickerDialog(
     onDismiss: () -> Unit,
 ) {
     var attempt by remember { mutableIntStateOf(0) }
-    var streams by remember { mutableStateOf<List<StreamItem>?>(null) }
+    var groups by remember { mutableStateOf<List<AddonStreamGroup>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
     var busyStream by remember { mutableStateOf<StreamItem?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(attempt) {
-        streams = null
-        streams = withContext(Dispatchers.Default) {
+        isLoading = true
+        groups = emptyList()
+        errorMessage = null
+        // Shows sources as they arrive, like the source page of playback.
+        val updates = Channel<List<AddonStreamGroup>>(Channel.CONFLATED)
+        val display = launch {
+            for (update in updates) groups = update
+        }
+        val loaded = withContext(Dispatchers.Default) {
             runCatchingUnlessCancelled {
-                StreamSourceLoader.loadStreams(
+                StreamSourceLoader.loadStreamGroups(
                     type = target.contentType,
                     videoId = target.videoId,
                     season = target.season,
@@ -106,68 +117,37 @@ internal fun DownloadSourcePickerDialog(
                         ?.findEmbeddedStreams(target.videoId)
                         .orEmpty(),
                     timeoutMs = SOURCE_PICKER_TIMEOUT_MS,
-                ).filter { it.canBeDownloaded() }
+                    onUpdate = { updates.trySend(it.downloadableGroups { stream -> stream.canBeDownloaded() }) },
+                ).downloadableGroups { it.canBeDownloaded() }
             }.getOrElse { emptyList() }
         }
+        display.cancel()
+        groups = loaded
+        isLoading = false
     }
 
-    DialogSurface(
-        scrollContent = false,
-        onDismissRequest = onDismiss,
-        title = stringResource(Res.string.downloads_choose_source_title),
-        message = target.label,
-    ) {
-        val loaded = streams
-        when {
-            loaded == null -> Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
+    DownloadSourceScreen(
+        heading = target.heading,
+        groups = groups,
+        isCurrent = target.isCurrent,
+        onSelect = { stream ->
+            busyStream = stream
+            errorMessage = null
+            scope.launch {
+                val error = when (val resolution = DownloadSourceResolver.resolve(stream, target.season, target.episode)) {
+                    is DownloadSourceResolution.Failed -> resolution.message
+                    is DownloadSourceResolution.Ready ->
+                        target.download(resolution.stream).takeUnless { it.isSuccess }?.toastMessage()
+                }
+                busyStream = null
+                // Stay open after an error, so the next source is one tap away.
+                if (error == null) onDismiss() else errorMessage = error
             }
-            loaded.isEmpty() -> Text(
-                text = stringResource(Res.string.downloads_no_sources),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            else -> DownloadSourceList(
-                streams = loaded,
-                isCurrent = target.isCurrent,
-                busyStream = busyStream,
-                onSelect = { stream ->
-                    busyStream = stream
-                    errorMessage = null
-                    scope.launch {
-                        val error = when (val resolution = DownloadSourceResolver.resolve(stream, target.season, target.episode)) {
-                            is DownloadSourceResolution.Failed -> resolution.message
-                            is DownloadSourceResolution.Ready ->
-                                target.download(resolution.stream).takeUnless { it.isSuccess }?.toastMessage()
-                        }
-                        busyStream = null
-                        // Stay open after an error, so the next source is one tap away.
-                        if (error == null) onDismiss() else errorMessage = error
-                    }
-                },
-            )
-        }
-        errorMessage?.let {
-            Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
-        DialogButtons {
-            DialogButton(
-                text = stringResource(Res.string.action_cancel),
-                onClick = onDismiss,
-                style = DialogButtonStyle.Secondary,
-            )
-            if (loaded?.isEmpty() == true) {
-                DialogButton(
-                    text = stringResource(Res.string.action_retry),
-                    onClick = { attempt++ },
-                    style = DialogButtonStyle.Primary,
-                )
-            }
-        }
-    }
+        },
+        onDismiss = onDismiss,
+        isLoading = isLoading,
+        busyStream = busyStream,
+        errorMessage = errorMessage,
+        onRefresh = { attempt++ },
+    )
 }

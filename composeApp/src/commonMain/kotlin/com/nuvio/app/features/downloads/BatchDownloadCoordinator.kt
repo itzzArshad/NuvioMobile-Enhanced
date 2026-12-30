@@ -21,11 +21,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -55,8 +55,11 @@ sealed interface BatchDialogStep {
 data class PlannedSeasonEpisodes(
     val season: Int,
     val episodes: List<PlannedEpisodeItem> = emptyList(),
-    val isPlanning: Boolean = false,
 ) {
+    /** Whether an episode is still looking for sources. */
+    val isPlanning: Boolean
+        get() = episodes.any { it.status == EpisodePlanStatus.Loading }
+
     val readyToDownloadCount: Int
         get() = episodes.count { it.status == EpisodePlanStatus.Ready && it.streamCandidate != null }
 }
@@ -91,6 +94,12 @@ data class BatchDownloadPlan(
     fun isSeasonSelected(season: Int): Boolean =
         episodesBySeason[season].orEmpty().any { it.batchKey(season) in selectedEpisodeKeys }
 
+    /** Drops what was planned for episodes that are no longer selected. */
+    fun withoutDeselectedEpisodes(): BatchDownloadPlan = copy(
+        seasonPlans = seasonPlans.mapValues { (season, seasonPlan) ->
+            seasonPlan.copy(episodes = seasonPlan.episodes.filter { it.episode.batchKey(season) in selectedEpisodeKeys })
+        },
+    )
 }
 
 /** Result of [BatchDownloadCoordinator.queuePlan]. */
@@ -189,6 +198,8 @@ object BatchDownloadCoordinator {
     /** Parent of the open plan's source loading; cancelled when the plan closes. */
     private var planJob: Job? = null
 
+    /** The source lookup of each episode by [batchEpisodeKey]; used on the main thread only. */
+    private val episodeJobs = mutableMapOf<String, Job>()
 
     fun openPlan(
         meta: MetaDetails,
@@ -307,8 +318,12 @@ object BatchDownloadCoordinator {
         val seasonsToSource = plan.availableSeasons.filter(plan::isSeasonSelected)
         if (seasonsToSource.isEmpty()) return
 
+        // Deselected episodes would otherwise hold up the selected ones, as only a few load at once.
+        val deselected = episodeJobs.keys - plan.selectedEpisodeKeys
+        deselected.forEach { key -> episodeJobs.remove(key)?.cancel() }
+
         _activePlan.update {
-            it?.copy(
+            it?.withoutDeselectedEpisodes()?.copy(
                 seasonsToSource = seasonsToSource,
                 step = BatchDialogStep.SourceSelection(seasonIndex = 0),
             )
@@ -316,24 +331,38 @@ object BatchDownloadCoordinator {
         loadSourcesForSeason(seasonsToSource.first())
     }
 
+    /**
+     * Lists the selected episodes of [season] and looks up sources for those that have none yet.
+     * Lookups already running for an episode carry on.
+     */
     private fun loadSourcesForSeason(season: Int) {
         val plan = _activePlan.value ?: return
         val parentJob = planJob ?: return
-        val existingPlan = plan.seasonPlans[season]
-        if (existingPlan?.isPlanning == true) return
 
         DownloadsRepository.ensureLoaded()
         val currentDownloads = DownloadsRepository.uiState.value.items
-        val previousItems = existingPlan?.episodes.orEmpty().associateBy { it.episode }
-        val initialItems = buildInitialPlannedItems(plan, season, currentDownloads, previousItems)
-        if (initialItems.isEmpty()) return
-        val episodesToLoad = initialItems.filter { it.status == EpisodePlanStatus.Loading }.map { it.episode }
-        updateSeasonPlan(plan.meta.id, season) {
-            PlannedSeasonEpisodes(season = season, episodes = initialItems, isPlanning = episodesToLoad.isNotEmpty())
+        // Built from the season as it is at the update, so a lookup finishing meanwhile is not lost.
+        updateSeasonPlan(plan.meta.id, season) { current ->
+            PlannedSeasonEpisodes(
+                season = season,
+                episodes = buildInitialPlannedItems(
+                    plan = plan,
+                    season = season,
+                    currentDownloads = currentDownloads,
+                    previousItems = current?.episodes.orEmpty().associateBy { it.episode },
+                ),
+            )
         }
-        if (episodesToLoad.isEmpty()) return
 
-        launchSourceLoading(plan, parentJob, season, episodesToLoad)
+        for (episode in plan.episodesBySeason[season].orEmpty()) {
+            val key = episode.batchKey(season)
+            // Checked before the status: a lookup that has ended has already stored its result.
+            if (episodeJobs[key]?.isActive == true) continue
+            val status = _activePlan.value?.seasonPlans?.get(season)?.episodes?.firstOrNull { it.episode == episode }?.status
+            if (status == EpisodePlanStatus.Loading) {
+                episodeJobs[key] = launchSourceLoading(plan, parentJob, season, episode)
+            }
+        }
     }
 
     private fun buildInitialPlannedItems(
@@ -344,67 +373,52 @@ object BatchDownloadCoordinator {
     ): List<PlannedEpisodeItem> = plan.episodesBySeason[season].orEmpty().filter { episode ->
         plan.isSingleTitle || episode.batchKey(season) in plan.selectedEpisodeKeys
     }.map { episode ->
-            val isDownloaded = isBatchEpisodeDownloaded(currentDownloads, plan.meta.id, episode, season)
-            val inProgress = isBatchEpisodeInProgress(currentDownloads, plan.meta.id, episode, season)
-            val previous = previousItems[episode]
-            when {
-                isDownloaded -> PlannedEpisodeItem(episode, EpisodePlanStatus.AlreadyDownloaded)
-                inProgress -> PlannedEpisodeItem(episode, EpisodePlanStatus.AlreadyInProgress)
-                previous != null -> previous
-                else -> PlannedEpisodeItem(episode, EpisodePlanStatus.Loading)
-            }
+        when {
+            isBatchEpisodeDownloaded(currentDownloads, plan.meta.id, episode, season) ->
+                PlannedEpisodeItem(episode, EpisodePlanStatus.AlreadyDownloaded)
+            isBatchEpisodeInProgress(currentDownloads, plan.meta.id, episode, season) ->
+                PlannedEpisodeItem(episode, EpisodePlanStatus.AlreadyInProgress)
+            else -> previousItems[episode] ?: PlannedEpisodeItem(episode, EpisodePlanStatus.Loading)
         }
+    }
 
     private fun launchSourceLoading(
         plan: BatchDownloadPlan,
         parentJob: Job,
         season: Int,
-        episodesToLoad: List<MetaVideo>,
-    ) {
-        scope.launch(parentJob) {
-            val preferredResolution = DownloadsSettingsRepository.preferredResolution.value
-            episodesToLoad.map { episode ->
-                launch(Dispatchers.Default) {
-                    sourceLoadPermits.withPermit {
-                        try {
-                            val target = plan.meta.batchTargetFor(episode, season)
-                            val streams = runCatchingUnlessCancelled {
-                                StreamSourceLoader.loadStreams(
-                                    type = plan.meta.type,
-                                    videoId = target.streamVideoId,
-                                    season = target.season,
-                                    episode = target.episode,
-                                    embeddedStreams = plan.meta.findEmbeddedStreams(target.streamVideoId),
-                                    timeoutMs = SOURCE_LOAD_TIMEOUT_MS,
-                                )
-                            }.getOrElse { emptyList() }
-                            val downloadable = streams.filter { it.canBeDownloaded() }
-                            val selection = StreamSourcePrefillSelector.selectForBatch(streams, preferredResolution)
+        episode: MetaVideo,
+    ): Job = scope.launch(parentJob + Dispatchers.Default) {
+        sourceLoadPermits.withPermit {
+            val target = plan.meta.batchTargetFor(episode, season)
+            val planned = runCatchingUnlessCancelled {
+                val streams = StreamSourceLoader.loadStreams(
+                    type = plan.meta.type,
+                    videoId = target.streamVideoId,
+                    season = target.season,
+                    episode = target.episode,
+                    embeddedStreams = plan.meta.findEmbeddedStreams(target.streamVideoId),
+                    timeoutMs = SOURCE_LOAD_TIMEOUT_MS,
+                )
+                val preferredResolution = DownloadsSettingsRepository.preferredResolution.value
+                streams.filter { it.canBeDownloaded() } to
+                    StreamSourcePrefillSelector.selectForBatch(streams, preferredResolution)
+            }.getOrNull()
+            // A cancelled lookup must not mark an episode that was selected again meanwhile.
+            ensureActive()
+            val downloadable = planned?.first.orEmpty()
+            val selection = planned?.second
 
-                            updateEpisode(plan.meta.id, season, episode) { item ->
-                                // Read here, so a source chosen for all during this lookup counts too.
-                                val matching = _activePlan.value?.sourceForAll?.let { findMatchingSource(it, downloadable) }
-                                if (item.status == EpisodePlanStatus.AlreadyDownloaded) item
-                                else if (matching != null) {
-                                    item.withSelectedStream(matching).copy(allAvailableStreams = downloadable)
-                                } else if (selection == null) {
-                                    item.copy(allAvailableStreams = downloadable, status = EpisodePlanStatus.NoSourceFound)
-                                } else {
-                                    item.withSelectedStream(selection.stream, selection.facts, selection.sizeBytes)
-                                        .copy(allAvailableStreams = downloadable)
-                                }
-                            }
-                        } finally {
-                            updateEpisode(plan.meta.id, season, episode) { item ->
-                                if (item.status == EpisodePlanStatus.Loading) item.copy(status = EpisodePlanStatus.NoSourceFound) else item
-                            }
-                        }
-                    }
+            updateEpisode(plan.meta.id, season, episode) { item ->
+                // Read here, so a source chosen for all during this lookup counts too.
+                val matching = _activePlan.value?.sourceForAll?.let { findMatchingSource(it, downloadable) }
+                when {
+                    item.status == EpisodePlanStatus.AlreadyDownloaded || item.status == EpisodePlanStatus.AlreadyInProgress -> item
+                    matching != null -> item.withSelectedStream(matching).copy(allAvailableStreams = downloadable)
+                    selection != null -> item.withSelectedStream(selection.stream, selection.facts, selection.sizeBytes)
+                        .copy(allAvailableStreams = downloadable)
+                    else -> item.copy(allAvailableStreams = downloadable, status = EpisodePlanStatus.NoSourceFound)
                 }
-            }.joinAll()
-            updateSeasonPlan(plan.meta.id, season) { it?.copy(isPlanning = false) }
-            // Re-run to include episodes selected while the source requests were in flight.
-            loadSourcesForSeason(season)
+            }
         }
     }
 
@@ -508,6 +522,7 @@ object BatchDownloadCoordinator {
     fun closePlan() {
         planJob?.cancel()
         planJob = null
+        episodeJobs.clear()
         _activePlan.value = null
     }
 

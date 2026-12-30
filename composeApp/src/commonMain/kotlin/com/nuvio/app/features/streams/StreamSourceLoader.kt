@@ -247,10 +247,7 @@ internal object StreamSourceLoader {
         error = error.message,
     )
 
-    /**
-     * Loads every source's streams for one title and returns them in display order. Sources that
-     * haven't answered within [timeoutMs] are left out.
-     */
+    /** Loads every source's streams for one title, as [loadStreamGroups] does, without their groups. */
     suspend fun loadStreams(
         type: String,
         videoId: String,
@@ -260,7 +257,33 @@ internal object StreamSourceLoader {
         timeoutMs: Long,
         includeAddon: (addonName: String) -> Boolean = { true },
         includePlugin: (scraperName: String) -> Boolean = { true },
-    ): List<StreamItem> {
+    ): List<StreamItem> = loadStreamGroups(
+        type = type,
+        videoId = videoId,
+        season = season,
+        episode = episode,
+        embeddedStreams = embeddedStreams,
+        timeoutMs = timeoutMs,
+        includeAddon = includeAddon,
+        includePlugin = includePlugin,
+    ).flatMap { it.streams }
+
+    /**
+     * Loads every source's streams for one title and returns them in display order. Sources that
+     * haven't answered within [timeoutMs] are left out. [onUpdate] gets the groups so far each time
+     * a source answers, those still searching marked as loading.
+     */
+    suspend fun loadStreamGroups(
+        type: String,
+        videoId: String,
+        season: Int?,
+        episode: Int?,
+        embeddedStreams: List<StreamItem>,
+        timeoutMs: Long,
+        includeAddon: (addonName: String) -> Boolean = { true },
+        includePlugin: (scraperName: String) -> Boolean = { true },
+        onUpdate: ((List<AddonStreamGroup>) -> Unit)? = null,
+    ): List<AddonStreamGroup> {
         ensureBlockingStringsWarmed()
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()
         val debridSettings = DebridSettingsRepository.snapshot()
@@ -268,7 +291,7 @@ internal object StreamSourceLoader {
 
         if (embeddedStreams.isNotEmpty()) {
             val group = embeddedStreamGroup(embeddedStreams)
-            return present(group).streams
+            return listOf(present(group))
         }
 
         val targets = resolveTargets(type = type, videoId = videoId, season = season, episode = episode)
@@ -297,6 +320,22 @@ internal object StreamSourceLoader {
 
         val results = Channel<Pair<Int, AddonStreamGroup>>(Channel.UNLIMITED)
         val arrivedByIndex = mutableMapOf<Int, AddonStreamGroup>()
+        fun ordered(groups: List<AddonStreamGroup>) = StreamAutoPlaySelector.orderAddonStreams(
+            groups = groups.mergedByAddon(),
+            installedOrder = targets.installedAddonOrder,
+            preferredGroupIds = targets.preferredGroupIds,
+        )
+        fun reportProgress() {
+            onUpdate?.invoke(
+                ordered(
+                    sources.mapIndexed { index, source ->
+                        arrivedByIndex[index]
+                            ?: AddonStreamGroup(source.addonName, source.addonId, streams = emptyList(), isLoading = true)
+                    },
+                ),
+            )
+        }
+        reportProgress()
         // A CoroutineExceptionHandler stops a stray failure in one source's parsing (e.g. a
         // Kotlin/Native "Worker is already terminated" during dispatch) from aborting the app.
         val loadScope = CoroutineScope(
@@ -320,6 +359,7 @@ internal object StreamSourceLoader {
                 repeat(sources.size) {
                     val (index, group) = results.receive()
                     arrivedByIndex[index] = group
+                    reportProgress()
                 }
             }
         } catch (e: CancellationException) {
@@ -330,21 +370,19 @@ internal object StreamSourceLoader {
             loadScope.cancel()
         }
 
-        val arrivedGroups = sources.indices
-            .mapNotNull { arrivedByIndex[it] }
-            .groupBy { it.addonId }
-            .values
-            .map { groups ->
-                if (groups.size == 1) {
-                    groups.first()
-                } else {
-                    groups.first().copy(streams = groups.flatMap { it.streams }.sortedForGroupedDisplay())
-                }
-            }
-        return StreamAutoPlaySelector.orderAddonStreams(
-            groups = arrivedGroups,
-            installedOrder = targets.installedAddonOrder,
-            preferredGroupIds = targets.preferredGroupIds,
-        ).flatMap { it.streams }
+        return ordered(sources.indices.mapNotNull { arrivedByIndex[it] })
     }
 }
+
+/** Joins groups of the same addon, such as the scrapers of one plugin repository. */
+internal fun List<AddonStreamGroup>.mergedByAddon(): List<AddonStreamGroup> =
+    groupBy { it.addonId }.values.map { groups ->
+        if (groups.size == 1) {
+            groups.first()
+        } else {
+            groups.first().copy(
+                streams = groups.flatMap { it.streams }.sortedForGroupedDisplay(),
+                isLoading = groups.any { it.isLoading },
+            )
+        }
+    }

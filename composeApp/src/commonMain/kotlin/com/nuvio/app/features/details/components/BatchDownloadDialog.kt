@@ -47,7 +47,6 @@ import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.downloads.BatchDialogStep
-import com.nuvio.app.features.downloads.DownloadSourceList
 import com.nuvio.app.features.downloads.DownloadTextSeparator
 import com.nuvio.app.features.downloads.DownloadsRepository
 import com.nuvio.app.features.downloads.dialogListMaxHeight
@@ -57,7 +56,12 @@ import com.nuvio.app.features.downloads.PlannedEpisodeItem
 import com.nuvio.app.features.downloads.BatchDownloadCoordinator
 import com.nuvio.app.features.downloads.BatchDownloadPlan
 import com.nuvio.app.features.downloads.batchEpisodeKey
+import com.nuvio.app.features.downloads.DownloadSourceHeading
+import com.nuvio.app.features.downloads.DownloadSourceScreen
 import com.nuvio.app.features.downloads.batchKey
+import com.nuvio.app.features.downloads.batchTargetFor
+import com.nuvio.app.features.downloads.groupedByAddon
+import com.nuvio.app.features.downloads.sourceHeading
 import com.nuvio.app.features.downloads.localizedEpisodeLabel
 import com.nuvio.app.features.downloads.isBatchEpisodeUnavailable
 import com.nuvio.app.features.downloads.isBatchEpisodeDownloaded
@@ -106,6 +110,10 @@ fun BatchDownloadDialog(
             else -> plan.visibleSeason
         }
         StreamOverrideDialog(
+            heading = plan.meta.sourceHeading(
+                overrideItem.episode,
+                plan.meta.batchTargetFor(overrideItem.episode, currentSeason),
+            ),
             target = overrideItem,
             canApplyToAll = plan.totalSelectedCount > 1 && !plan.isSingleTitle,
             appliesToAll = overrideAppliesToAll,
@@ -556,6 +564,7 @@ private fun EpisodeSourcePlanRow(
 
 @Composable
 private fun StreamOverrideDialog(
+    heading: DownloadSourceHeading,
     target: PlannedEpisodeItem,
     canApplyToAll: Boolean,
     appliesToAll: Boolean,
@@ -563,59 +572,40 @@ private fun StreamOverrideDialog(
     onSelect: (StreamItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val episodeNumber = target.episode.episode
-    val dialogTitle = if (episodeNumber != null) {
-        stringResource(Res.string.downloads_select_source_dialog_title, episodeNumber)
-    } else {
-        stringResource(Res.string.downloads_select_source_dialog_title_single)
-    }
-    DialogSurface(
-        scrollContent = false,
-        onDismissRequest = onDismiss,
-        title = dialogTitle,
-    ) {
-        val streams = target.allAvailableStreams
-        if (streams.isEmpty()) {
-            Text(
-                text = stringResource(Res.string.season_download_no_source_found),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    val groups = remember(target.allAvailableStreams) { target.allAvailableStreams.groupedByAddon() }
+    DownloadSourceScreen(
+        heading = heading,
+        groups = groups,
+        isCurrent = { it == target.streamCandidate },
+        onSelect = onSelect,
+        onDismiss = onDismiss,
+        notice = if (canApplyToAll) {
+            { ApplyToAllRow(checked = appliesToAll, onCheckedChange = onAppliesToAllChange) }
         } else {
-            if (canApplyToAll) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onAppliesToAllChange(!appliesToAll) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = appliesToAll, onCheckedChange = onAppliesToAllChange)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(Res.string.downloads_use_for_all_episodes),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = stringResource(Res.string.downloads_use_for_all_episodes_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            DownloadSourceList(
-                streams = streams,
-                isCurrent = { it == target.streamCandidate },
-                onSelect = onSelect,
-            )
-        }
+            null
+        },
+    )
+}
 
-        DialogButtons {
-            DialogButton(
-                text = stringResource(Res.string.action_cancel),
-                onClick = onDismiss,
-                style = DialogButtonStyle.Secondary,
+@Composable
+private fun ApplyToAllRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(Res.string.downloads_use_for_all_episodes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = stringResource(Res.string.downloads_use_for_all_episodes_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

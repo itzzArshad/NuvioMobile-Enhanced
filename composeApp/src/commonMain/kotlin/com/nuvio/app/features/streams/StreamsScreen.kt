@@ -497,7 +497,7 @@ fun StreamsScreen(
 }
 
 @Composable
-private fun MobileStreamsLayout(
+internal fun MobileStreamsLayout(
     downloadStatus: @Composable (Modifier) -> Unit,
     isEpisode: Boolean,
     showSearchField: Boolean,
@@ -518,8 +518,10 @@ private fun MobileStreamsLayout(
     resumeProgressFraction: Float?,
     onStreamSelected: (stream: StreamItem, resumePositionMs: Long?, resumeProgressFraction: Float?) -> Unit,
     onStreamLongPress: (StreamItem) -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    onFilterSelected: (String?) -> Unit = { addonId -> StreamsRepository.selectFilter(addonId) },
+    offersPlayBest: Boolean = true,
 ) {
     val cinematic = backgroundMode == StreamBackgroundMode.Cinematic && heroArtwork != null
     val streamsGlassBackdrop = rememberNuvioBackdrop()
@@ -573,7 +575,7 @@ private fun MobileStreamsLayout(
                     ProviderFilterRow(
                         groups = uiState.groups,
                         selectedFilter = uiState.selectedFilter,
-                        onFilterSelected = { addonId -> StreamsRepository.selectFilter(addonId) },
+                        onFilterSelected = onFilterSelected,
                         onRefresh = onRefresh,
                     )
                     val smartSettings by SmartStreamSettingsRepository.state.collectAsStateWithLifecycle()
@@ -586,7 +588,11 @@ private fun MobileStreamsLayout(
                         ).also { state ->
                             SmartStreamControls(
                                 state = state,
-                                onPlay = { stream -> onStreamSelected(stream, resumePositionMs, resumeProgressFraction) },
+                                onPlay = if (offersPlayBest) {
+                                    { stream -> onStreamSelected(stream, resumePositionMs, resumeProgressFraction) }
+                                } else {
+                                    null
+                                },
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }

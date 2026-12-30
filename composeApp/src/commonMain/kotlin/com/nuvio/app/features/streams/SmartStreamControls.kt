@@ -125,7 +125,8 @@ private fun <T> Set<T>.toggle(value: T): Set<T> = if (value in this) this - valu
 @Composable
 internal fun SmartStreamControls(
     state: SmartStreamsState,
-    onPlay: (StreamItem) -> Unit,
+    /** Plays the best match; null where a source is picked for something else than playing. */
+    onPlay: ((StreamItem) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.nuvio.colors
@@ -137,7 +138,7 @@ internal fun SmartStreamControls(
     val filters = state.settings.filters
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (best != null) {
+        if (best != null && onPlay != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -313,7 +314,7 @@ internal fun SmartStreamControls(
         SmartBestSheet(
             state = state,
             best = best,
-            onPlay = { onPlay(best.stream) },
+            onPlay = { onPlay?.invoke(best.stream) },
             onDismiss = { showBest = false },
         )
     }

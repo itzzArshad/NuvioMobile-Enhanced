@@ -1331,6 +1331,9 @@ internal fun MainAppContent(
             }
 
 
+        // Always asks for a source: reusing the last link would start the movie in Nuvio instead.
+        // Without an external player set up, iOS has none to open, so the chosen source plays here.
+        val canForceExternalPlayer = !isIos || !playerSettingsUiState.externalPlayerId.isNullOrBlank()
         val onPlayExternally: ContentPlayAction =
             { type, videoId, parentMetaId, parentMetaType, title, logo, poster, background, seasonNumber, episodeNumber, episodeTitle, episodeThumbnail, pauseDescription, resumePositionMs ->
                 launchPlaybackWithDownloadPreference(
@@ -1349,9 +1352,9 @@ internal fun MainAppContent(
                     pauseDescription = pauseDescription,
                     resumePositionMs = resumePositionMs,
                     resumeProgressFraction = null,
-                    manualSelection = false,
+                    manualSelection = true,
                     startFromBeginning = false,
-                    forceExternalPlayer = true,
+                    forceExternalPlayer = canForceExternalPlayer,
                 )
             }
 
